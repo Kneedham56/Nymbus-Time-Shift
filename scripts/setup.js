@@ -13,6 +13,11 @@ if (!process.env.DATABASE_URL && !fs.existsSync(envPath)) {
   console.log("Created .env from .env.example");
 }
 
+// Load .env into this process so the seed (a child process) gets DATABASE_URL.
+// The Prisma client only reads .env on its own if .env existed when it was generated,
+// which is not the case on a fresh clone. Existing variables are not overridden.
+if (fs.existsSync(envPath)) process.loadEnvFile(envPath);
+
 // Default database location (DATABASE_URL="file:../data/sandbox.db" is relative to prisma/).
 fs.mkdirSync(path.join(root, "data"), { recursive: true });
 

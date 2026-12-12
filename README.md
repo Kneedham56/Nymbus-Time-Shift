@@ -4,7 +4,7 @@
 
 ## Quick Start
 
-Works the same for a person or an AI agent. Requires **Node.js 20 or newer** and Git. No database server is needed; SQLite is a file in `data/`.
+Works the same for a person or an AI agent. Requires **Node.js 20.12 or newer** (`node --version`) and Git. No database server is needed; SQLite is a file in `data/`.
 
 ```bash
 git clone https://github.com/Kneedham56/Nymbus-Time-Shift.git

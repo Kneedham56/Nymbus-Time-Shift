@@ -2,8 +2,18 @@ const fs = require("fs");
 const path = require("path");
 const { execSync } = require("child_process");
 
-const dataDir = path.join(__dirname, "..", "data");
+// Deletes the local database (data/sandbox.db), migrates, and reseeds.
+const root = path.join(__dirname, "..");
+const dataDir = path.join(root, "data");
 const dbPath = path.join(dataDir, "sandbox.db");
+const envPath = path.join(root, ".env");
+
+if (!process.env.DATABASE_URL && !fs.existsSync(envPath)) {
+  fs.copyFileSync(path.join(root, ".env.example"), envPath);
+  console.log("Created .env from .env.example");
+}
+// Pass DATABASE_URL to the seed process (see scripts/setup.js).
+if (fs.existsSync(envPath)) process.loadEnvFile(envPath);
 
 fs.mkdirSync(dataDir, { recursive: true });
 
