@@ -114,4 +114,4 @@
 | 5 | API | Complete: 8 route tests pass; HTTP smoke test against dev server passes |
 | 6 | Main UI | Complete: browser walkthrough by user |
 | 7 | Actions/log | Complete: deposits, shifts, CD maturity checked in browser by user; create account and job log covered by API tests |
-| 8 | Docs | See verification notes in the final commit |
+| 8 | Docs | Complete: fresh clone passes npm ci, 68 tests, build, `npm start` with absolute DATABASE_URL and PORT, and `npm run dev` with no .env. Railway deploy not yet tested. |
