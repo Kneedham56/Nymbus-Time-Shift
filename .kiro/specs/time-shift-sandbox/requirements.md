@@ -100,7 +100,7 @@ These assumptions are made to enable prototype development and may change when i
 
 #### Acceptance Criteria
 
-1.1 WHEN the user starts a new session, THE system SHALL save a snapshot (image) of the current database state and current date/time, then create a session starting from this snapshot.
+1.1 WHEN the user starts a new session, THE system SHALL save a snapshot (image) of the current database state and current date/time.
 
 1.2 WHEN a new session is started, THE system SHALL display the current sandbox date and time in Eastern Time (ET).
 
@@ -108,11 +108,13 @@ These assumptions are made to enable prototype development and may change when i
 
 1.4 IF the target date is in the past, equal to the current sandbox date, or beyond the available holiday calendar, THEN THE system SHALL reject the request and display an error message stating the reason (e.g., "Target date must be in the future" or "Target date is beyond the available holiday calendar").
 
-1.5 WHEN the user continues an existing session, THE system SHALL allow the user to select a new target date and shift forward from the current session date WITHOUT restoring to the original snapshot.
+1.5 WHEN the user continues an existing session, THE system SHALL allow the user to select a new target date and shift forward from the current session date.
 
 1.6 WHEN a session is active, THE system SHALL prevent starting a new session until the user explicitly ends or abandons the current session.
 
-1.7 WHEN the user starts a new session (not continuing), THE system SHALL restore the saved snapshot, overwriting any changes from the previous session.
+1.7 WHEN the user ends or abandons a session, THE system SHALL restore the saved snapshot from criterion 1.1, overwriting any changes made during the session.
+
+1.8 WHEN a new session begins, THE system SHALL start with the sandbox at the last restored snapshot state (or the initial state if no snapshot exists).
 
 #### Future State (Not Implemented in MVP)
 
@@ -134,13 +136,13 @@ These assumptions are made to enable prototype development and may change when i
 
 2.3 WHEN a scheduled job is executed, THE system SHALL record the job name, execution date/time, and outcome (success or failure).
 
-2.4 IF a scheduled job fails during a time shift, THEN THE system SHALL halt the time shift, display an error message describing the failure, and preserve the sandbox state at the point of failure.
+2.4 IF a scheduled job fails during a time shift, THEN THE system SHALL roll back all changes from that day, halt the time shift at the last completed day, display an error message describing the failure, and preserve the sandbox state at the point before the failed day started.
 
 2.5 WHEN a time shift completes successfully, THE system SHALL display a summary showing the final sandbox date, number of days shifted, and total scheduled jobs executed.
 
 2.6 WHILE the time shift is in progress, THE system SHALL display a progress indicator showing the current simulated date and percentage completion.
 
-2.7 WHEN the sandbox clock advances, THE system SHALL accrue interest for every calendar day, including weekends and holidays. Only scheduled job execution (posting and fee assessment) follows the banking calendar and skips weekends and holidays.
+2.7 WHEN the sandbox clock advances, THE system SHALL process every calendar day sequentially. Interest accrues for every calendar day, including weekends and holidays. Scheduled job execution (posting and fee assessment) skips weekends and holidays and runs only on banking days.
 
 2.8 WHEN February is encountered during a time shift, THE system SHALL correctly handle 28-day and 29-day (leap year) month lengths.
 
@@ -159,10 +161,10 @@ These assumptions are made to enable prototype development and may change when i
 
 #### Acceptance Criteria
 
-3.1 THE system SHALL execute the following scheduled jobs at end-of-day for each simulated banking day (weekdays that are not US federal holidays):
+3.1 THE system SHALL execute the following scheduled jobs at end-of-day on each banking day (weekdays that are not US federal holidays). These jobs run on every calendar day that qualifies as a banking day, and monthly jobs run only on the last banking day of the month:
    - Daily interest calculation (runs every calendar day, including weekends and holidays)
-   - Monthly interest crediting (last banking day of the month only)
-   - Monthly maintenance fee assessment (last banking day of the month only)
+   - Monthly interest posting (last banking day of the month only)
+   - Monthly maintenance fee assessment (last banking day of the month only, after interest posting)
    - Daily referral bonus eligibility check (runs every calendar day, including weekends and holidays)
 
 3.2 WHEN a scheduled job is triggered, THE system SHALL process all eligible accounts in the sandbox.
@@ -196,9 +198,13 @@ These assumptions are made to enable prototype development and may change when i
 
 4.5 WHEN the last banking day of the month is reached, THE system SHALL execute the interest posting job, which moves all Accrued Interest into the Posted Balance and creates a transaction record labeled "Interest Credit."
 
-4.6 WHEN a CD account reaches its maturity date, THE system SHALL execute an interest posting job (regardless of the day of week or holiday status) to post any remaining Accrued Interest, then set the account status to "Matured" and stop accruing interest.
+4.6 WHEN a CD account reaches its maturity date, THE system SHALL execute an interest posting job (regardless of the day of week or holiday status) to post any remaining Accrued Interest on the maturity date, then set the account status to "Matured" and stop accruing interest.
 
-4.7 WHEN a CD account is past its maturity date, THE system SHALL display a status indicator showing "Matured" in the account UI and no longer accrue interest.
+4.7 WHEN a CD account is opened, THE system SHALL accrue interest starting the opening day.
+
+4.8 WHEN a CD account reaches its maturity day, THE system SHALL NOT accrue interest on the maturity day itself.
+
+4.9 WHEN a CD account is past its maturity date, THE system SHALL display a status indicator showing "Matured" in the account UI and no longer accrue interest.
 
 #### Future State (Not Implemented in MVP)
 
@@ -268,7 +274,7 @@ These assumptions are made to enable prototype development and may change when i
 
 6.11 WHEN the referral bonus eligibility changes, THE system SHALL apply the new rate starting the next daily interest calculation.
 
-6.12 WHEN a HYSA has an active referral bonus, THE system SHALL display a "Referral Bonus Active: +0.10% APR" indicator in the account UI.
+6.12 WHEN a HYSA has an active referral bonus, THE system SHALL display a "Referral Bonus Active: +0.10% annual interest rate" indicator in the account UI.
 
 #### Future State (Not Implemented in MVP)
 
@@ -292,7 +298,7 @@ These assumptions are made to enable prototype development and may change when i
 
 7.2 WHEN the user selects an account, THE system SHALL display detailed account information including:
    - Opening date
-   - Interest rate (APR)
+   - Annual interest rate
    - Maturity date (for CDs)
    - Fee waiver override status (for Savings accounts)
    - Referral bonus eligibility (for HYSAs)
@@ -417,13 +423,18 @@ These assumptions are made to enable prototype development and may change when i
    - **HYSA (Bonus Active)**: HYSA with $5,000 initial balance and 3 linked accounts (should receive +0.10% bonus)
    - **HYSA (Bonus Inactive)**: HYSA with $5,000 initial balance and 2 linked accounts (should not receive bonus)
 
-10.4 FOR the CD test case: THE system SHALL calculate expected interest using the formula (Principal × Annual Interest Rate / 365) × Number of Days, then verify this matches the actual accrued and posted interest.
+10.4 FOR the CD test case: THE system SHALL calculate expected interest using daily compounding with the same posting dates and rounding rules as the job code, in separate code from the jobs. The expected value must be calculated independently so the validation can catch bugs in the job logic.
 
 10.5 FOR the Savings fee test cases: THE system SHALL verify that accounts below $5,000 are charged the $10 monthly fee (unless waived), accounts at or above $5,000 are not charged, and accounts with fee waiver override are exempt.
 
 10.6 FOR the HYSA referral bonus test case: THE system SHALL verify that HYSAs with 3 or more linked accounts earn interest at (Base Rate + 0.10%), and HYSAs with fewer linked accounts earn interest at the base rate only.
 
-10.7 THE system SHALL display the test results in the UI in a clear format showing pass/fail status, expected vs. actual values, and explanations for any mismatches.
+10.7 THE system SHALL display the test results in the UI in a clear format showing pass/fail status, expected vs. actual values, and explanations for any mismatches. If a seeded account or its balance is manually changed by the user during the session, THE system SHALL show its result as "Not checked" instead of a pass or fail.
+
+10.8 THE system SHALL start all sessions with a fixed sandbox start date of Monday, January 4, 2027. All seeded test accounts are created on this date:
+   - CD: Opened January 4, 2027; matures April 4, 2027
+   - Savings accounts: Opened January 4, 2027 with annual interest rate of 0.50%
+   - HYSA accounts: Opened January 4, 2027 with base annual interest rate of 4.00%
 
 ---
 
@@ -433,15 +444,15 @@ These assumptions are made to enable prototype development and may change when i
 
 #### Acceptance Criteria
 
-10.1 THE system SHALL operate on a separate database instance that is not connected to any production or shared lower environment.
+11.1 THE system SHALL operate on a separate database instance that is not connected to any production or shared lower environment.
 
-10.2 THE system SHALL not read from or write to any external data source except for the sandbox database.
+11.2 THE system SHALL not read from or write to any external data source except for the sandbox database.
 
-10.3 WHEN test data is seeded, THE system SHALL validate that all account numbers are prefixed with "TEST-" to ensure they are distinguishable from real accounts.
+11.3 WHEN test data is seeded, THE system SHALL validate that all account numbers are prefixed with "TEST-" to ensure they are distinguishable from real accounts.
 
-10.4 THE system SHALL display a prominent banner in the UI stating "SANDBOX ENVIRONMENT – TEST DATA ONLY."
+11.4 THE system SHALL display a prominent banner in the UI stating "SANDBOX ENVIRONMENT – TEST DATA ONLY."
 
-10.5 THE system SHALL not expose any API endpoints that allow access to production or external databases.
+11.5 THE system SHALL not expose any API endpoints that allow access to production or external databases.
 
 #### Future State (Not Implemented in MVP)
 
