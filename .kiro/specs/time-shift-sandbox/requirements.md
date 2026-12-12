@@ -79,11 +79,14 @@ These assumptions are made to enable prototype development and may change when i
 - **Fee Waiver Override**: A boolean flag on an account that exempts it from maintenance fees regardless of balance
 - **Referral Bonus**: An interest rate increase (e.g., +0.10 percentage points) granted when a specified number of accounts are linked
 - **Scheduled Job**: An automated task that runs at a specific time (e.g., daily interest calculation, monthly fee assessment)
-- **Session**: A time-shift operation that starts from the current database state and progresses the sandbox clock forward
+- **Session**: A time-shift operation that starts from a database snapshot and progresses the sandbox clock forward
 - **Time Shift**: The act of accelerating the sandbox clock forward by a specified number of days, triggering all scheduled jobs for each simulated day
 - **Sandbox**: An isolated testing environment that does not interact with production or other lower environments
 - **Banking Day**: A weekday (Monday–Friday) that is not a US federal holiday
-- **Daily Compounding**: Interest is calculated daily and added to the principal, so subsequent days earn interest on the new balance
+- **Annual Interest Rate**: The yearly percentage rate used to calculate interest on deposits (also called APR for annual percentage rate)
+- **Posted Balance**: The account balance after the last monthly interest posting or fee assessment
+- **Accrued Interest**: Interest earned since the last monthly posting but not yet added to the balance
+- **Daily Compounding**: Interest is calculated daily based on the current posted balance plus accrued interest, then added to accrued interest
 - **End-of-Day (EOD) Job**: A scheduled job that runs at the close of each banking day (e.g., interest posting, balance snapshots)
 - **Maturity Date**: The date when a CD term ends and the principal plus interest becomes available
 
@@ -97,17 +100,19 @@ These assumptions are made to enable prototype development and may change when i
 
 #### Acceptance Criteria
 
-1.1 WHEN the user starts a new session, THE system SHALL create a session starting from the current database state and current date/time.
+1.1 WHEN the user starts a new session, THE system SHALL save a snapshot (image) of the current database state and current date/time, then create a session starting from this snapshot.
 
 1.2 WHEN a new session is started, THE system SHALL display the current sandbox date and time in Eastern Time (ET).
 
-1.3 WHEN the user selects a target date to shift to, THE system SHALL validate that the target date is in the future relative to the current sandbox date.
+1.3 WHEN the user selects a target date to shift to, THE system SHALL validate that the target date is in the future relative to the current sandbox date AND within the range of years covered by the hardcoded holiday calendar (2024–2030).
 
-1.4 IF the target date is in the past or equal to the current sandbox date, THEN THE system SHALL reject the request and display an error message stating "Target date must be in the future."
+1.4 IF the target date is in the past, equal to the current sandbox date, or beyond the available holiday calendar, THEN THE system SHALL reject the request and display an error message stating the reason (e.g., "Target date must be in the future" or "Target date is beyond the available holiday calendar").
 
-1.5 WHEN the user continues an existing session, THE system SHALL allow the user to select a new target date and shift forward from the current session date.
+1.5 WHEN the user continues an existing session, THE system SHALL allow the user to select a new target date and shift forward from the current session date WITHOUT restoring to the original snapshot.
 
 1.6 WHEN a session is active, THE system SHALL prevent starting a new session until the user explicitly ends or abandons the current session.
+
+1.7 WHEN the user starts a new session (not continuing), THE system SHALL restore the saved snapshot, overwriting any changes from the previous session.
 
 #### Future State (Not Implemented in MVP)
 
@@ -135,7 +140,7 @@ These assumptions are made to enable prototype development and may change when i
 
 2.6 WHILE the time shift is in progress, THE system SHALL display a progress indicator showing the current simulated date and percentage completion.
 
-2.7 WHEN the sandbox clock advances, THE system SHALL skip weekends (Saturday and Sunday) and US federal holidays for scheduled job execution.
+2.7 WHEN the sandbox clock advances, THE system SHALL accrue interest for every calendar day, including weekends and holidays. Only scheduled job execution (posting and fee assessment) follows the banking calendar and skips weekends and holidays.
 
 2.8 WHEN February is encountered during a time shift, THE system SHALL correctly handle 28-day and 29-day (leap year) month lengths.
 
@@ -154,11 +159,11 @@ These assumptions are made to enable prototype development and may change when i
 
 #### Acceptance Criteria
 
-3.1 THE system SHALL execute the following scheduled jobs at end-of-day for each simulated banking day:
-   - Daily interest calculation
-   - Monthly interest crediting (last banking day of the month)
-   - Monthly maintenance fee assessment (last banking day of the month)
-   - Daily referral bonus eligibility check
+3.1 THE system SHALL execute the following scheduled jobs at end-of-day for each simulated banking day (weekdays that are not US federal holidays):
+   - Daily interest calculation (runs every calendar day, including weekends and holidays)
+   - Monthly interest crediting (last banking day of the month only)
+   - Monthly maintenance fee assessment (last banking day of the month only)
+   - Daily referral bonus eligibility check (runs every calendar day, including weekends and holidays)
 
 3.2 WHEN a scheduled job is triggered, THE system SHALL process all eligible accounts in the sandbox.
 
@@ -178,18 +183,22 @@ These assumptions are made to enable prototype development and may change when i
 
 #### Acceptance Criteria
 
-4.1 WHEN a CD account is created, THE system SHALL store the principal amount, annual interest rate (APR), maturity date, and opening date.
+4.1 WHEN a CD account is created, THE system SHALL store the principal amount, annual interest rate, maturity date, and opening date.
 
-4.2 THE system SHALL calculate interest daily using the formula:
-   - Daily Interest = (Principal × APR) / 365
+4.2 THE system SHALL track interest in two separate fields:
+   - **Posted Balance**: The account balance after the last monthly interest posting
+   - **Accrued Interest**: Interest earned since the last posting but not yet added to the balance
 
-4.3 WHEN the end-of-day interest calculation job runs, THE system SHALL apply daily compounding to all CD accounts by adding the daily interest to the principal.
+4.3 THE system SHALL calculate daily interest using the formula:
+   - Daily Interest = ((Posted Balance + Accrued Interest) × Annual Interest Rate) / 365
 
-4.4 WHEN the last banking day of the month is reached, THE system SHALL credit the accumulated interest to the CD account balance and create a transaction record labeled "Interest Credit."
+4.4 WHEN the daily interest calculation job runs (every calendar day, including weekends and holidays), THE system SHALL add the daily interest to the Accrued Interest field.
 
-4.5 WHEN a CD account reaches its maturity date, THE system SHALL stop accruing interest and leave the balance idle.
+4.5 WHEN the last banking day of the month is reached, THE system SHALL execute the interest posting job, which moves all Accrued Interest into the Posted Balance and creates a transaction record labeled "Interest Credit."
 
-4.6 WHEN a CD account is past its maturity date, THE system SHALL display a status indicator showing "Matured" in the account UI.
+4.6 WHEN a CD account reaches its maturity date, THE system SHALL execute an interest posting job (regardless of the day of week or holiday status) to post any remaining Accrued Interest, then set the account status to "Matured" and stop accruing interest.
+
+4.7 WHEN a CD account is past its maturity date, THE system SHALL display a status indicator showing "Matured" in the account UI and no longer accrue interest.
 
 #### Future State (Not Implemented in MVP)
 
@@ -204,21 +213,23 @@ These assumptions are made to enable prototype development and may change when i
 
 #### Acceptance Criteria
 
-5.1 WHEN a savings account is created, THE system SHALL store the minimum balance threshold ($5,000) and the monthly maintenance fee amount ($10).
+5.1 WHEN a savings account is created, THE system SHALL store the minimum balance threshold ($5,000), the monthly maintenance fee amount ($10), and track interest in Posted Balance and Accrued Interest fields.
 
 5.2 WHEN the last banking day of the month is reached, THE system SHALL execute the maintenance fee assessment job for all savings accounts.
 
-5.3 WHEN the fee assessment job runs, THE system SHALL check the account balance at end-of-day for that date.
+5.3 WHEN the fee assessment job runs, THE system SHALL check the Posted Balance (not including Accrued Interest) at the end of the last banking day of the month.
 
-5.4 IF the account balance is less than $5,000 AND the fee waiver override is false, THEN THE system SHALL deduct the monthly maintenance fee ($10) from the account balance and create a transaction record labeled "Monthly Maintenance Fee."
+5.4 IF the Posted Balance is less than $5,000 AND the fee waiver override is false, THEN THE system SHALL deduct the monthly maintenance fee ($10) from the Posted Balance and create a transaction record labeled "Monthly Maintenance Fee."
 
-5.5 IF the account balance is greater than or equal to $5,000, THEN THE system SHALL not deduct the monthly maintenance fee.
+5.5 IF the Posted Balance is greater than or equal to $5,000, THEN THE system SHALL not deduct the monthly maintenance fee.
 
-5.6 IF the fee waiver override is true, THEN THE system SHALL not deduct the monthly maintenance fee regardless of the account balance.
+5.6 IF the fee waiver override is true, THEN THE system SHALL not deduct the monthly maintenance fee regardless of the Posted Balance.
 
-5.7 WHEN a maintenance fee is assessed, THE system SHALL create a transaction record with the amount, description, and timestamp.
+5.7 WHEN a maintenance fee is assessed or waived, THE system SHALL create a transaction record with the amount (or "No fee assessed"), description, and timestamp.
 
 5.8 WHEN an account has a fee waiver override, THE system SHALL display a "Fee Waiver Active" indicator in the account UI.
+
+5.9 WHEN the last banking day of the month is reached, THE system SHALL also execute an interest posting job for all savings accounts, moving Accrued Interest into Posted Balance.
 
 #### Future State (Not Implemented in MVP)
 
@@ -233,23 +244,31 @@ These assumptions are made to enable prototype development and may change when i
 
 #### Acceptance Criteria
 
-6.1 WHEN a HYSA is created, THE system SHALL store the base annual interest rate (APR) and the referral bonus amount (+0.10 percentage points).
+6.1 WHEN a HYSA is created, THE system SHALL store the base annual interest rate and the referral bonus amount (+0.10 percentage points), and track interest in Posted Balance and Accrued Interest fields.
 
 6.2 WHEN accounts are linked to a HYSA, THE system SHALL store the account IDs of the linked accounts as a referral relationship.
 
-6.3 WHEN the daily referral bonus eligibility check runs, THE system SHALL count the number of active accounts linked to each HYSA.
+6.3 WHEN the daily referral bonus eligibility check runs (every calendar day), THE system SHALL count the number of active accounts linked to each HYSA.
 
 6.4 IF a HYSA has 3 or more linked accounts, THEN THE system SHALL set the referral bonus eligibility flag to true.
 
 6.5 IF a HYSA has fewer than 3 linked accounts, THEN THE system SHALL set the referral bonus eligibility flag to false.
 
-6.6 WHEN a HYSA has the referral bonus eligibility flag set to true, THE system SHALL calculate daily interest using the base APR plus the referral bonus (e.g., 2.00% base + 0.10% bonus = 2.10% APR).
+6.6 WHEN calculating daily interest for a HYSA, IF the referral bonus eligibility flag is true, THE system SHALL use (Base Annual Interest Rate + 0.10%) as the rate; IF false, use only the Base Annual Interest Rate.
 
-6.7 WHEN a HYSA has the referral bonus eligibility flag set to false, THE system SHALL calculate daily interest using only the base APR.
+6.7 WHEN a HYSA has the referral bonus eligibility flag set to true, THE system SHALL calculate daily interest using the formula:
+   - Daily Interest = ((Posted Balance + Accrued Interest) × (Base Annual Interest Rate + 0.10%)) / 365
 
-6.8 WHEN the referral bonus eligibility changes, THE system SHALL apply the new rate starting the next day.
+6.8 WHEN a HYSA has the referral bonus eligibility flag set to false, THE system SHALL calculate daily interest using the formula:
+   - Daily Interest = ((Posted Balance + Accrued Interest) × Base Annual Interest Rate) / 365
 
-6.9 WHEN a HYSA has an active referral bonus, THE system SHALL display a "Referral Bonus Active: +0.10% APR" indicator in the account UI.
+6.9 WHEN the daily interest calculation job runs, THE system SHALL add the daily interest to the Accrued Interest field.
+
+6.10 WHEN the last banking day of the month is reached, THE system SHALL execute an interest posting job, moving all Accrued Interest into Posted Balance.
+
+6.11 WHEN the referral bonus eligibility changes, THE system SHALL apply the new rate starting the next daily interest calculation.
+
+6.12 WHEN a HYSA has an active referral bonus, THE system SHALL display a "Referral Bonus Active: +0.10% APR" indicator in the account UI.
 
 #### Future State (Not Implemented in MVP)
 
@@ -285,20 +304,22 @@ These assumptions are made to enable prototype development and may change when i
    - Transaction amount
    - Resulting balance
 
-7.4 WHEN the user clicks "Deposit" or "Withdraw" on an account, THE system SHALL prompt for an amount and immediately update the account balance and transaction history.
+7.4 WHEN the user clicks "Deposit" or "Withdraw" on an account, THE system SHALL block the action IF the account is a CD and not yet matured, displaying an error message stating "Deposits and withdrawals are not allowed on CDs until maturity."
 
-7.5 THE system SHALL allow deposits and withdrawals at any time during a session, and subsequent scheduled jobs SHALL reflect the updated balance.
+7.5 WHEN the user clicks "Deposit" or "Withdraw" on a non-CD account, THE system SHALL prompt for an amount and immediately update the account balance and transaction history.
 
-7.6 THE system SHALL display the current sandbox date and time in Eastern Time (ET) prominently in the UI header.
+7.6 THE system SHALL allow deposits and withdrawals on non-CD accounts at any time during a session, and subsequent scheduled jobs SHALL reflect the updated balance.
 
-7.7 WHEN the user clicks "Create Account," THE system SHALL display a form to create a new test account with the following fields:
+7.7 THE system SHALL display the current sandbox date and time in Eastern Time (ET) prominently in the UI header.
+
+7.8 WHEN the user clicks "Create Account," THE system SHALL display a form to create a new test account with the following fields:
    - Account type (CD, Savings, HYSA)
    - Initial balance
-   - Interest rate (APR)
+   - Annual interest rate
    - Maturity date (for CDs)
    - Fee waiver override (for Savings accounts)
 
-7.8 WHEN the user submits the "Create Account" form, THE system SHALL validate that required fields are filled and create the account with a unique account number.
+7.9 WHEN the user submits the "Create Account" form, THE system SHALL validate that required fields are filled and create the account with a unique account number.
 
 #### Future State (Not Implemented in MVP)
 
@@ -316,28 +337,28 @@ These assumptions are made to enable prototype development and may change when i
 
 8.1 THE system SHALL define a banking day as any weekday (Monday–Friday) that is not a US federal holiday.
 
-8.2 WHEN the sandbox clock advances to a Saturday or Sunday, THE system SHALL skip scheduled job execution and advance to the next weekday.
+8.2 WHEN the sandbox clock advances to a Saturday or Sunday, THE system SHALL skip scheduled job execution (posting and fee assessment) and accrue interest anyway, advancing to the next weekday.
 
-8.3 THE system SHALL maintain a hardcoded list of US federal holidays for the years 2024–2030, including:
-   - New Year's Day
-   - Martin Luther King Jr. Day
-   - Presidents' Day
-   - Memorial Day
-   - Juneteenth
-   - Independence Day
-   - Labor Day
-   - Columbus Day
-   - Veterans Day
-   - Thanksgiving
-   - Christmas
+8.3 THE system SHALL maintain a hardcoded list of US federal holidays following the Federal Reserve holiday schedule for the years 2024–2030, including:
+   - New Year's Day (January 1)
+   - Martin Luther King Jr. Day (third Monday in January)
+   - Presidents' Day (third Monday in February)
+   - Memorial Day (last Monday in May)
+   - Juneteenth (June 19)
+   - Independence Day (July 4)
+   - Labor Day (first Monday in September)
+   - Columbus Day (second Monday in October)
+   - Veterans Day (November 11)
+   - Thanksgiving (fourth Thursday in November)
+   - Christmas (December 25)
 
-8.4 WHEN the sandbox clock advances to a US federal holiday, THE system SHALL skip scheduled job execution and advance to the next banking day.
+8.4 WHEN the sandbox clock advances to a US federal holiday, THE system SHALL skip scheduled job execution and accrue interest anyway, advancing to the next banking day.
 
-8.5 IF a holiday falls on a Saturday, THEN THE system SHALL observe the holiday on the preceding Friday.
+8.5 IF a holiday falls on a Saturday, THEN THE system SHALL observe the holiday on Saturday (not moved to Friday).
 
-8.6 IF a holiday falls on a Sunday, THEN THE system SHALL observe the holiday on the following Monday.
+8.6 IF a holiday falls on a Sunday, THEN THE system SHALL observe the holiday on Monday (the following day).
 
-8.7 WHEN the last banking day of the month falls on a weekend or holiday, THE system SHALL execute monthly jobs (interest crediting, fee assessment) on the last banking day before the month ends.
+8.7 WHEN the last banking day of the month falls on a weekend or holiday, THE system SHALL execute monthly jobs (interest posting, fee assessment) on the last banking day before the month ends.
 
 #### Future State (Not Implemented in MVP)
 
@@ -356,7 +377,7 @@ These assumptions are made to enable prototype development and may change when i
    - The job name
    - The simulated date when the failure occurred
    - The account ID (if applicable)
-   - A description of the error (e.g., "Insufficient balance for fee deduction")
+   - A description of the error
 
 9.2 WHEN a job fails, THE system SHALL log the error to a persistent error log file with timestamp, job name, account ID, and error details.
 
@@ -364,7 +385,7 @@ These assumptions are made to enable prototype development and may change when i
 
 9.4 THE system SHALL provide a "View Logs" option that displays the last 100 scheduled job executions with status (success, failure) and execution time.
 
-9.5 IF an account balance goes negative due to a fee deduction, THEN THE system SHALL allow the transaction but log a warning message stating "Account balance is negative."
+9.5 IF an account balance goes negative due to a fee deduction, THEN THE system SHALL allow the transaction and log a warning message stating "Account balance is negative."
 
 #### Future State (Not Implemented in MVP)
 
@@ -373,7 +394,40 @@ These assumptions are made to enable prototype development and may change when i
 
 ---
 
-### Requirement 10: Data Isolation and Security
+### Requirement 10: Test Validation and Results Reporting
+
+**User Story:** As a QA engineer, I need to validate test outcomes against expected results so that I can confirm whether scheduled banking operations executed correctly.
+
+#### Acceptance Criteria
+
+10.1 THE system SHALL calculate and display expected results separately from the actual scheduled job logic, ensuring the validation can catch bugs in the job code.
+
+10.2 WHEN a time shift completes, THE system SHALL display a test results summary for each of the three core test cases, showing:
+   - **Test Case Name** (e.g., "3-Month CD Interest Posting")
+   - **Expected Value** (calculated independently, not from job code)
+   - **Actual Value** (result from scheduled jobs)
+   - **Pass/Fail** indicator
+   - **Reason** (explanation if values differ)
+
+10.3 WHEN seeding test data, THE system SHALL create the following comparison accounts to validate both pass and fail paths:
+   - **CD Account**: 3-month CD with $10,000 initial balance and an annual interest rate of 2.00%
+   - **Savings Account (Fee Pass)**: Savings account with $5,500 initial balance and no fee waiver override (should not be charged monthly fee)
+   - **Savings Account (Fee Fail)**: Savings account with $3,000 initial balance and no fee waiver override (should be charged monthly fee)
+   - **Savings Account (Fee Waiver)**: Savings account with $1,000 initial balance and fee waiver override set to true (should not be charged monthly fee)
+   - **HYSA (Bonus Active)**: HYSA with $5,000 initial balance and 3 linked accounts (should receive +0.10% bonus)
+   - **HYSA (Bonus Inactive)**: HYSA with $5,000 initial balance and 2 linked accounts (should not receive bonus)
+
+10.4 FOR the CD test case: THE system SHALL calculate expected interest using the formula (Principal × Annual Interest Rate / 365) × Number of Days, then verify this matches the actual accrued and posted interest.
+
+10.5 FOR the Savings fee test cases: THE system SHALL verify that accounts below $5,000 are charged the $10 monthly fee (unless waived), accounts at or above $5,000 are not charged, and accounts with fee waiver override are exempt.
+
+10.6 FOR the HYSA referral bonus test case: THE system SHALL verify that HYSAs with 3 or more linked accounts earn interest at (Base Rate + 0.10%), and HYSAs with fewer linked accounts earn interest at the base rate only.
+
+10.7 THE system SHALL display the test results in the UI in a clear format showing pass/fail status, expected vs. actual values, and explanations for any mismatches.
+
+---
+
+### Requirement 11: Data Isolation and Security
 
 **User Story:** As a QA engineer, I need the sandbox to remain isolated from production and other environments so that test data never impacts real customer accounts.
 
