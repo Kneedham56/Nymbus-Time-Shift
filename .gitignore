@@ -13,3 +13,9 @@ build/
 *.swo
 pnpm-lock.yaml
 yarn.lock
+.next
+*.db
+*.db-journal
+coverage
+*.tsbuildinfo
+logs/

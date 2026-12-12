@@ -1,0 +1,90 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Account {
+  id                            String        @id @default(cuid())
+  accountNumber                 String        @unique
+  accountType                   String        // "CD", "SAVINGS", "HYSA"
+  postedBalanceMicroDollars     BigInt        @default(0)
+  accruedInterestMicroDollars   BigInt        @default(0)
+  annualInterestRateBps         Int
+  openingDate                   String        // "YYYY-MM-DD"
+  maturityDate                  String?       // "YYYY-MM-DD", NULL for non-CDs
+  status                        String        @default("ACTIVE") // "ACTIVE", "MATURED"
+  feeWaiverOverride             Boolean       @default(false)
+  referralBonusActive           Boolean       @default(false)
+  modified                      Boolean       @default(false)
+  
+  linkedFrom                    AccountLink[] @relation("LinkedFrom")
+  linkedTo                      AccountLink[] @relation("LinkedTo")
+  transactions                  Transaction[]
+  
+  createdAt                     DateTime      @default(now())
+  updatedAt                     DateTime      @updatedAt
+}
+
+model AccountLink {
+  id                String   @id @default(cuid())
+  hysaAccountId     String
+  linkedAccountId   String
+  
+  hysaAccount       Account  @relation("LinkedFrom", fields: [hysaAccountId], references: [id], onDelete: Cascade)
+  linkedAccount     Account  @relation("LinkedTo", fields: [linkedAccountId], references: [id], onDelete: Cascade)
+  
+  createdAt         DateTime @default(now())
+  
+  @@unique([hysaAccountId, linkedAccountId])
+}
+
+model Transaction {
+  id                            String    @id @default(cuid())
+  accountId                     String
+  account                       Account   @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  transactionType               String    // "DEPOSIT", "WITHDRAWAL", "INTEREST_CREDIT", "MONTHLY_FEE"
+  amountMicroDollars            BigInt
+  balanceAfterMicroDollars      BigInt
+  transactionDate               String    // "YYYY-MM-DD"
+  description                   String
+  
+  createdAt                     DateTime  @default(now())
+}
+
+model SandboxState {
+  id                Int       @id @default(1)
+  currentDate       String    // "YYYY-MM-DD"
+  sessionActive     Boolean   @default(false)
+  timeShiftActive   Boolean   @default(false)
+  snapshotId        String?   // FK to Snapshot
+  
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+}
+
+model Snapshot {
+  id                String    @id @default(cuid())
+  date              String    // "YYYY-MM-DD"
+  data              String    // JSON
+  
+  createdAt         DateTime  @default(now())
+}
+
+model JobRun {
+  id                String    @id @default(cuid())
+  jobName           String
+  sandboxDate       String    // "YYYY-MM-DD"
+  status            String    // "SUCCESS", "FAILURE"
+  errorMessage      String?
+  
+  createdAt         DateTime  @default(now())
+  
+  @@unique([jobName, sandboxDate])
+}
