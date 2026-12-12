@@ -39,9 +39,13 @@ The TimeShift Sandbox is a time-travel testing environment for banking core oper
 - **Rejected**: Single balance field updated daily
 - **Rationale**: Makes test validation precise, matches real banking systems, enables monthly posting detection
 
-**Decision**: Integer cents for all monetary values
-- **Rejected**: Floating-point decimals
-- **Rationale**: Avoids rounding errors, standard practice in financial systems
+**Decision**: Integer micro-dollars (BigInt) for monetary precision
+- **Rejected**: Integer cents with daily rounding
+- **Rationale**: Prevents fractional cent loss over 90+ days, matches high-precision financial systems, rounds only at posting
+
+**Decision**: Rates stored as integer basis points
+- **Rejected**: Floating-point percentages
+- **Rationale**: Exact representation (200 basis points = 2.00%), no floating-point drift
 
 ---
 
@@ -405,23 +409,23 @@ datasource db {
 // Core banking entities
 
 model Account {
-  id                    String        @id @default(cuid())
-  accountNumber         String        @unique
-  accountType           AccountType
-  postedBalanceCents    Int           // Posted balance in cents (integer)
-  accruedInterestCents  Int           @default(0) // Accrued interest in cents (integer)
-  annualInterestRate    Float         // e.g., 0.02 for 2.00%
-  openingDate           DateTime
-  maturityDate          DateTime?     // CD only
-  status                AccountStatus @default(ACTIVE)
-  feeWaiverOverride     Boolean       @default(false) // Savings only
-  referralBonusActive   Boolean       @default(false) // HYSA only
-  linkedAccounts        AccountLink[] @relation("LinkedFrom")
-  linksTo               AccountLink[] @relation("LinkedTo")
-  transactions          Transaction[]
-  createdAt             DateTime      @default(now())
-  updatedAt             DateTime      @updatedAt
-  modified              Boolean       @default(false) // Manual modification flag
+  id                       String        @id @default(cuid())
+  accountNumber            String        @unique
+  accountType              AccountType
+  postedBalanceMicroDollars BigInt       // Balance in micro-dollars (1 cent = 10,000)
+  accruedInterestMicroDollars BigInt     @default(0) // Accrued interest in micro-dollars
+  annualInterestRateBps    Int           // e.g., 200 for 2.00%
+  openingDate              String        // "YYYY-MM-DD"
+  maturityDate             String?       // "YYYY-MM-DD", CD only
+  status                   AccountStatus @default(ACTIVE)
+  feeWaiverOverride        Boolean       @default(false) // Savings only
+  referralBonusActive      Boolean       @default(false) // HYSA only
+  linkedAccounts           AccountLink[] @relation("LinkedFrom")
+  linksTo                  AccountLink[] @relation("LinkedTo")
+  transactions             Transaction[]
+  createdAt                DateTime      @default(now())
+  updatedAt                DateTime      @updatedAt
+  modified                 Boolean       @default(false) // Manual modification flag
 }
 
 model AccountLink {
@@ -436,34 +440,47 @@ model AccountLink {
 }
 
 model Transaction {
-  id             String          @id @default(cuid())
-  accountId      String
-  account        Account         @relation(fields: [accountId], references: [id])
-  transactionType TransactionType
-  amountCents    Int             // Positive for credits, negative for debits
-  description    String
-  balanceCents   Int             // Balance after transaction
-  transactionDate DateTime        // Sandbox date, not real date
-  createdAt      DateTime        @default(now())
+  id              String          @id @default(cuid())
+  accountId       String
+  account         Account         @relation(fields: [accountId], references: [id])
+  transactionType String          // Validated: DEPOSIT, WITHDRAWAL, INTEREST_CREDIT, MONTHLY_FEE
+  amountCents     Int             // Positive for credits, negative for debits (cents for display)
+  description     String
+  balanceCents    Int             // Balance after transaction (cents for display)
+  transactionDate String          // "YYYY-MM-DD" Sandbox date
+  createdAt       DateTime        @default(now())
 }
 
 // Session management
 
 model SandboxState {
-  id              Int      @id @default(1)
-  currentDate     DateTime // Sandbox clock
-  sessionActive   Boolean  @default(false)
-  timeShiftActive Boolean  @default(false)
-  snapshotId      String?  // ID of snapshot to restore
+  id              Int     @id @default(1)
+  currentDate     String  // "YYYY-MM-DD" Sandbox clock
+  sessionActive   Boolean @default(false)
+  timeShiftActive Boolean @default(false)
+  snapshotId      String? // ID of snapshot to restore
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 }
 
 model Snapshot {
   id        String   @id @default(cuid())
-  date      DateTime // Date when snapshot was taken
-  data      String   // JSON serialization of all account states
+  date      String   // "YYYY-MM-DD" when snapshot was taken
+  data      String   // JSON serialization of all account states (BigInt as string)
   createdAt DateTime @default(now())
+}
+
+// Job execution tracking
+
+model JobRun {
+  id          String   @id @default(cuid())
+  jobName     String
+  sandboxDate String   // "YYYY-MM-DD"
+  status      String   // Validated: SUCCESS, FAILURE
+  errorMessage String?
+  createdAt   DateTime @default(now())
+
+  @@unique([jobName, sandboxDate])
 }
 
 // Test validation
@@ -479,61 +496,73 @@ model TestResult {
   createdAt     DateTime   @default(now())
 }
 
-// Enums
+// Enums (use validated strings for SQLite compatibility)
 
-enum AccountType {
-  CD
-  SAVINGS
-  HYSA
-}
-
-enum AccountStatus {
-  ACTIVE
-  MATURED
-}
-
-enum TransactionType {
-  DEPOSIT
-  WITHDRAWAL
-  INTEREST_CREDIT
-  MONTHLY_FEE
-}
+// AccountType: "CD", "SAVINGS", "HYSA"
+// AccountStatus: "ACTIVE", "MATURED"
+// TransactionType: "DEPOSIT", "WITHDRAWAL", "INTEREST_CREDIT", "MONTHLY_FEE"
+// JobStatus: "SUCCESS", "FAILURE"
 ```
 
 ### Data Storage Decisions
 
-**Monetary Values: Integer Cents**
+**Monetary Values: Integer Micro-Dollars (BigInt)**
 
-All balances and interest values are stored as integers representing cents:
-- **Storage**: `postedBalanceCents: Int`, `accruedInterestCents: Int`
-- **Display**: Convert to dollars with 2 decimal places (`cents / 100`)
-- **Calculation**: Perform all math in cents, round to nearest cent after each operation
-- **Rationale**: Avoids floating-point precision errors (e.g., 0.1 + 0.2 ≠ 0.3 in IEEE 754)
+All balances and interest values are stored as BigInt representing micro-dollars (1 cent = 10,000 micro-dollars):
+- **Storage**: `postedBalanceMicroDollars: BigInt`, `accruedInterestMicroDollars: BigInt`
+- **Display**: Convert to dollars with 2 decimal places (`microDollars / 100000000n`)
+- **Calculation**: Perform all math in micro-dollars with full precision, NO rounding during accrual
+- **Rounding**: Round half up to the cent ONLY when posting interest (monthly or at maturity)
+- **Leftover Fraction**: Any micro-dollars below 10,000 (< 1 cent) remain in accrued interest after posting
+- **Maturity**: Post the rounded cent amount, clear the leftover fraction
+- **JSON/Snapshots**: Convert BigInt to string for serialization: `JSON.stringify({ balance: balance.toString() })`
+- **Rationale**: Prevents fractional cent loss over 90+ days, maintains exact precision
 
 **Example**:
 ```typescript
-// WRONG (floating point)
-let balance = 10000.00; // $10,000.00
-let interest = balance * 0.02 / 365; // $0.547945205... per day
-// Rounding errors accumulate over 90 days
+// WRONG (daily rounding)
+let accruedCents = 0;
+for (let day = 0; day < 90; day++) {
+  accruedCents += Math.round(balance * 0.02 / 365); // Loses fractional cents
+}
 
-// RIGHT (integer cents)
-let balanceCents = 1000000; // $10,000.00 = 1,000,000 cents
-let interestCents = Math.round(balanceCents * 0.02 / 365); // 55 cents per day
-// Exact, no accumulation errors
+// RIGHT (micro-dollar precision)
+let accruedMicroDollars = 0n;
+const balanceMicroDollars = 100000000000n; // $10,000.00
+const rateBps = 200; // 2.00%
+
+for (let day = 0; day < 90; day++) {
+  const principal = balanceMicroDollars + accruedMicroDollars;
+  const dailyInterest = (principal * BigInt(rateBps)) / 36500000n;
+  accruedMicroDollars += dailyInterest; // No rounding, exact
+}
+
+// Round when posting (monthly or maturity)
+const centsToPost = Number(accruedMicroDollars / 10000n); // Truncate to cents
+const roundedCents = Math.round(centsToPost); // Round half up
+const postedMicroDollars = BigInt(roundedCents) * 10000n;
+const leftover = accruedMicroDollars - postedMicroDollars; // Carry forward
 ```
 
+**Rates as Integer Basis Points**:
+- **Storage**: `annualInterestRateBps: Int` (200 = 2.00%, 50 = 0.50%)
+- **Display**: `bps / 100` to show percentage (200 → "2.00%")
+- **Calculation**: Use basis points directly in formulas
+- **Rationale**: Exact representation, no floating-point drift
+
 **Rounding Rules**:
-- Round to nearest cent after each daily interest calculation: `Math.round(cents)`
-- 0.5 cents rounds up (banker's rounding not used for simplicity)
-- Accrued interest accumulates in cents until monthly posting
+- **During Accrual**: NO rounding—accumulate full precision in micro-dollars
+- **At Monthly Posting**: Round half up to the cent, carry leftover forward
+- **At Maturity**: Round half up to the cent, discard leftover
+- **Standard**: 0.5 cents rounds up (not banker's rounding)
 
 **Date Storage**
 
-- **Sandbox Clock**: `SandboxState.currentDate` (DateTime) — the simulated date, independent of system time
-- **Opening/Maturity Dates**: Stored as DateTime in UTC, displayed in ET
-- **Transaction Dates**: Use sandbox clock, not `new Date()`
-- **Rationale**: Time shift logic must never depend on the host system's clock
+- **Sandbox Clock**: `SandboxState.currentDate` (String "YYYY-MM-DD") — the simulated date, independent of system time and time zones
+- **Opening/Maturity Dates**: Stored as "YYYY-MM-DD" strings, never as DateTime
+- **Transaction Dates**: Use sandbox clock string, not `new Date()`
+- **Display**: Convert to Eastern Time for UI display only: `new Date(dateString + 'T00:00:00-05:00')`
+- **Rationale**: Time shift logic must never depend on the host system's clock or time zone. Storing as text prevents time zone conversion bugs.
 
 **Session Snapshots**
 
@@ -553,45 +582,50 @@ let interestCents = Math.round(balanceCents * 0.02 / 365); // 55 cents per day
 
 The engine processes every calendar day sequentially from the current sandbox date to the target date. The clock never jumps over a day.
 
+**Processing Model**: Process the current date's end-of-day, then advance the clock. A 30-day shift from January 4 processes January 4 through February 2 (30 days) and lands on February 3.
+
+**Target Date Semantics**: Target date means "start of that day." To show the CD as matured on April 4, process April 4's end-of-day (which posts final interest and sets status = MATURED), then advance to April 5.
+
 **Algorithm**:
 
 ```typescript
-async function executeTimeShift(targetDate: Date): Promise<TimeShiftResult> {
-  const currentDate = await getSandboxDate();
-  const days = differenceInDays(targetDate, currentDate);
+async function executeTimeShift(targetDate: string): Promise<TimeShiftResult> {
+  const currentDate = await getSandboxDate(); // "2027-01-04"
+  let processingDate = currentDate;
+  let daysProcessed = 0;
   
-  for (let i = 0; i < days; i++) {
-    const dayDate = addDays(currentDate, i + 1);
-    
+  while (processingDate < targetDate) {
     try {
-      await executeDay(dayDate); // Atomic transaction per day
-      await updateProgress(i + 1, days);
+      await executeDay(processingDate); // Process EOD for this date
+      processingDate = addDays(processingDate, 1); // Advance clock
+      await setSandboxDate(processingDate); // Update clock inside transaction
+      daysProcessed++;
+      await updateProgress(daysProcessed);
     } catch (error) {
-      await rollbackDay(dayDate); // Rollback this day's changes
-      throw new TimeShiftError(`Failed on ${formatDate(dayDate)}: ${error.message}`);
+      // Transaction auto-rolled back by Prisma
+      throw new TimeShiftError(`Failed on ${processingDate}: ${error.message}`);
     }
   }
   
-  await setSandboxDate(targetDate);
-  return { finalDate: targetDate, daysProcessed: days };
+  return { finalDate: processingDate, daysProcessed };
 }
 ```
 
 **Per-Day Transaction**:
 
-Each day is wrapped in a Prisma transaction. If any job fails, the entire day rolls back:
+Each day is wrapped in a Prisma transaction. If any job fails, the entire day rolls back automatically:
 
 ```typescript
-async function executeDay(dayDate: Date): Promise<void> {
+async function executeDay(dayDate: string): Promise<void> {
   await prisma.$transaction(async (tx) => {
-    const isBankingDay = await isBankingDayCheck(dayDate);
-    const isLastBankingDay = await isLastBankingDayOfMonth(dayDate);
+    const isBankingDay = isBankingDayCheck(dayDate);
+    const isLastBankingDay = isLastBankingDayOfMonth(dayDate);
     
-    // 1. Interest accrues every calendar day
-    await accrueInterestJob(tx, dayDate);
-    
-    // 2. Referral check runs every calendar day
+    // 1. Referral check runs every calendar day (must come before accrual)
     await referralBonusCheckJob(tx, dayDate);
+    
+    // 2. Interest accrues every calendar day
+    await accrueInterestJob(tx, dayDate);
     
     // 3. CD maturity check (run before monthly jobs)
     await checkCDMaturityJob(tx, dayDate);
@@ -601,85 +635,162 @@ async function executeDay(dayDate: Date): Promise<void> {
       await postMonthlyInterestJob(tx, dayDate); // Run first
       await assessMonthlyFeesJob(tx, dayDate);   // Run second
     }
+    
+    // 5. Update sandbox clock inside transaction
+    await tx.sandboxState.update({
+      where: { id: 1 },
+      data: { currentDate: addDays(dayDate, 1) }
+    });
+    
+    // 6. Record job executions for history
+    await recordJobRuns(tx, dayDate, 'SUCCESS');
   });
+  
+  // If transaction fails, Prisma rolls back automatically—no manual rollback needed
+}
+```
+
+**Job Run Tracking**:
+
+Each job execution is recorded in the `JobRun` table with a unique constraint on (jobName, sandboxDate). This prevents duplicate job execution and provides history for "View Logs."
+
+```typescript
+async function recordJobRuns(tx: PrismaTransaction, date: string, status: 'SUCCESS' | 'FAILURE'): Promise<void> {
+  const jobs = ['referralBonusCheck', 'accrueInterest', 'checkCDMaturity'];
+  
+  if (isBankingDay(date) && isLastBankingDayOfMonth(date)) {
+    jobs.push('postMonthlyInterest', 'assessMonthlyFees');
+  }
+  
+  for (const jobName of jobs) {
+    await tx.jobRun.upsert({
+      where: { jobName_sandboxDate: { jobName, sandboxDate: date } },
+      create: { jobName, sandboxDate: date, status },
+      update: { status }
+    });
+  }
+}
+```
+
+**Failure Handling**:
+
+If a job fails, the transaction rolls back and we log the failure outside the transaction:
+
+```typescript
+try {
+  await executeDay(dayDate);
+} catch (error) {
+  // Transaction already rolled back by Prisma
+  // Log failure outside transaction for audit trail
+  await prisma.jobRun.create({
+    data: {
+      jobName: 'unknown',
+      sandboxDate: dayDate,
+      status: 'FAILURE',
+      errorMessage: error.message
+    }
+  });
+  throw error;
 }
 ```
 
 **Banking Calendar Logic**:
 
 ```typescript
-function isBankingDay(date: Date): boolean {
-  const dayOfWeek = getDay(date);
+function isBankingDay(dateStr: string): boolean {
+  const dayOfWeek = getDayOfWeek(dateStr); // 0=Sun, 6=Sat
   if (dayOfWeek === 0 || dayOfWeek === 6) return false; // Weekend
-  return !isFederalHoliday(date);
+  return !isFederalHoliday(dateStr);
 }
 
-function isFederalHoliday(date: Date): boolean {
-  const holidays = getHolidaysForYear(date.getFullYear());
-  return holidays.some(h => isSameDay(h, date));
+function isFederalHoliday(dateStr: string): boolean {
+  const year = parseInt(dateStr.substring(0, 4));
+  const holidays = getHolidaysForYear(year);
+  return holidays.includes(dateStr);
 }
 
-function getHolidaysForYear(year: number): Date[] {
+function getHolidaysForYear(year: number): string[] {
   // Hardcoded Federal Reserve holiday schedule 2024–2030
-  return [
-    new Date(year, 0, 1),   // New Year's Day
-    nthDayOfMonth(year, 0, 1, 3), // MLK Day (3rd Monday of January)
-    nthDayOfMonth(year, 1, 1, 3), // Presidents' Day (3rd Monday of February)
-    lastDayOfMonth(year, 4, 1),   // Memorial Day (last Monday of May)
-    new Date(year, 5, 19),  // Juneteenth
-    new Date(year, 6, 4),   // Independence Day
-    nthDayOfMonth(year, 8, 1, 1), // Labor Day (1st Monday of September)
-    nthDayOfMonth(year, 9, 1, 2), // Columbus Day (2nd Monday of October)
-    new Date(year, 10, 11), // Veterans Day
-    nthDayOfMonth(year, 10, 4, 4), // Thanksgiving (4th Thursday of November)
-    new Date(year, 11, 25), // Christmas
+  const holidays = [
+    `${year}-01-01`,   // New Year's Day
+    nthDayOfMonth(year, 1, 1, 3), // MLK Day (3rd Monday of January)
+    nthDayOfMonth(year, 2, 1, 3), // Presidents' Day (3rd Monday of February)
+    lastDayOfMonth(year, 5, 1),   // Memorial Day (last Monday of May)
+    `${year}-06-19`,  // Juneteenth
+    `${year}-07-04`,  // Independence Day
+    nthDayOfMonth(year, 9, 1, 1), // Labor Day (1st Monday of September)
+    nthDayOfMonth(year, 10, 1, 2), // Columbus Day (2nd Monday of October)
+    `${year}-11-11`, // Veterans Day
+    nthDayOfMonth(year, 11, 4, 4), // Thanksgiving (4th Thursday of November)
+    `${year}-12-25`, // Christmas
   ].map(observedHoliday); // Apply Sunday → Monday rule
+  
+  return holidays;
 }
 
-function observedHoliday(date: Date): Date {
-  const dayOfWeek = getDay(date);
-  if (dayOfWeek === 0) return addDays(date, 1); // Sunday → Monday
-  return date; // Saturday holidays observed on Saturday
+function observedHoliday(dateStr: string): string {
+  const dayOfWeek = getDayOfWeek(dateStr);
+  if (dayOfWeek === 0) return addDays(dateStr, 1); // Sunday → Monday
+  return dateStr; // Saturday holidays observed on Saturday
 }
 
-function isLastBankingDayOfMonth(date: Date): boolean {
-  let checkDate = date;
-  const month = getMonth(date);
+function isLastBankingDayOfMonth(dateStr: string): boolean {
+  const year = parseInt(dateStr.substring(0, 4));
+  const month = parseInt(dateStr.substring(5, 7));
   
-  while (getMonth(checkDate) === month) {
-    checkDate = addDays(checkDate, 1);
-    if (getMonth(checkDate) !== month) {
-      // We've crossed into next month; date is last calendar day
-      break;
-    }
+  // Find last calendar day of month
+  const lastDay = new Date(year, month, 0).getDate();
+  let lastCalendarDay = `${year}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+  
+  // Walk backward to find last banking day
+  while (!isBankingDay(lastCalendarDay)) {
+    lastCalendarDay = addDays(lastCalendarDay, -1);
   }
   
-  // Walk backward from last calendar day to find last banking day
-  let lastBankingDay = endOfMonth(date);
-  while (!isBankingDay(lastBankingDay)) {
-    lastBankingDay = addDays(lastBankingDay, -1);
-  }
-  
-  return isSameDay(date, lastBankingDay);
+  return dateStr === lastCalendarDay;
 }
 ```
 
 **Progress Updates**:
 
-The engine emits progress events that the API route streams to the frontend via Server-Sent Events (SSE):
+The engine emits progress events that the API route streams to the frontend. The client uses `fetch()` to read the stream (not `EventSource`, since we use POST):
 
 ```typescript
-// API Route: /api/time-shift
+// API Route: /api/time-shift (POST)
 export async function POST(req: Request) {
   const { targetDate } = await req.json();
   
+  // Validate before starting stream
+  const state = await getSandboxState();
+  if (!state.sessionActive) {
+    return Response.json({ error: 'No active session' }, { status: 400 });
+  }
+  if (state.timeShiftActive) {
+    return Response.json({ error: 'Time shift already in progress' }, { status: 400 });
+  }
+  
+  // Claim lock atomically
+  const claimed = await claimTimeShiftLock();
+  if (!claimed) {
+    return Response.json({ error: 'Time shift already in progress' }, { status: 409 });
+  }
+  
   const stream = new ReadableStream({
     async start(controller) {
-      for await (const progress of executeTimeShiftWithProgress(targetDate)) {
-        const data = `data: ${JSON.stringify(progress)}\n\n`;
-        controller.enqueue(new TextEncoder().encode(data));
+      try {
+        for await (const progress of executeTimeShiftWithProgress(targetDate)) {
+          const data = `data: ${JSON.stringify(progress)}\n\n`;
+          controller.enqueue(new TextEncoder().encode(data));
+        }
+        controller.close();
+      } catch (error) {
+        // Send error event
+        const errorData = `data: ${JSON.stringify({ type: 'error', message: error.message })}\n\n`;
+        controller.enqueue(new TextEncoder().encode(errorData));
+        controller.close();
+      } finally {
+        await releaseTimeShiftLock();
       }
-      controller.close();
     }
   });
   
@@ -687,11 +798,79 @@ export async function POST(req: Request) {
     headers: { 'Content-Type': 'text/event-stream' }
   });
 }
+
+// Client: Read stream with fetch()
+async function startTimeShift(targetDate: string) {
+  const response = await fetch('/api/time-shift', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ targetDate })
+  });
+  
+  if (!response.ok) {
+    const error = await response.json();
+    throw new Error(error.error);
+  }
+  
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    
+    const chunk = decoder.decode(value);
+    const lines = chunk.split('\n').filter(line => line.startsWith('data: '));
+    
+    for (const line of lines) {
+      const data = JSON.parse(line.substring(6));
+      if (data.type === 'error') {
+        throw new Error(data.message);
+      }
+      updateProgress(data); // Update UI
+    }
+  }
+}
 ```
 
-**Decision**: Server-Sent Events instead of WebSockets
-- **Rejected**: WebSockets (bidirectional, requires persistent connection)
-- **Rationale**: SSE is simpler for one-way progress updates, works with serverless (Railway), auto-reconnects on failure
+**Time Shift Lock**:
+
+Claim the lock atomically to prevent concurrent time shifts:
+
+```typescript
+async function claimTimeShiftLock(): Promise<boolean> {
+  const result = await prisma.sandboxState.updateMany({
+    where: {
+      id: 1,
+      timeShiftActive: false
+    },
+    data: {
+      timeShiftActive: true
+    }
+  });
+  
+  return result.count > 0; // True if lock was claimed
+}
+
+async function releaseTimeShiftLock(): Promise<void> {
+  await prisma.sandboxState.update({
+    where: { id: 1 },
+    data: { timeShiftActive: false }
+  });
+}
+
+// Clear stale lock on startup (e.g., server crashed mid-shift)
+async function clearStaleLock(): Promise<void> {
+  await prisma.sandboxState.update({
+    where: { id: 1 },
+    data: { timeShiftActive: false }
+  });
+}
+```
+
+**Decision**: POST with fetch() instead of GET with EventSource
+- **Rejected**: EventSource (requires GET, can't send JSON body)
+- **Rationale**: Time shift needs target date in request body, POST is semantically correct for state-changing operation
 
 ---
 
@@ -703,25 +882,32 @@ export async function POST(req: Request) {
 
 Each calendar day processes jobs in this exact order:
 
-1. **Interest Accrual** (every day) — Calculates daily interest, adds to `accruedInterestCents`
-2. **Referral Bonus Check** (every day) — Updates `referralBonusActive` flag for HYSAs
-3. **CD Maturity Check** (every day) — Posts final interest if maturity date reached
-4. **Monthly Interest Posting** (last banking day only) — Moves `accruedInterestCents` to `postedBalanceCents`
-5. **Monthly Fee Assessment** (last banking day only) — Deducts fee from `postedBalanceCents` if applicable
+1. **Referral Bonus Check** (every day) — Updates `referralBonusActive` flag for HYSAs **BEFORE accrual**
+2. **Interest Accrual** (every day) — Calculates daily interest in micro-dollars, adds to `accruedInterestMicroDollars` (NO rounding)
+3. **CD Maturity Check** (every day) — Posts final interest if maturity date reached, rounds and clears leftover
+4. **Monthly Interest Posting** (last banking day only) — Rounds accrued micro-dollars to cents, posts to balance, carries leftover forward
+5. **Monthly Fee Assessment** (last banking day only) — Deducts fee from `postedBalanceMicroDollars` if applicable
 
 **Rationale for Order**:
+- Referral check before accrual (bonus applies to current day's interest)
 - Interest accrues before maturity check (CD earns on opening day)
 - Maturity check before monthly posting (CD final post can happen mid-month)
 - Monthly posting before fees (fees check posted balance, not accrued)
 
-### 1. Interest Accrual Job
+### 2. Interest Accrual Job
 
 **Validates: Requirements 4.3, 4.4, 4.7, 4.8, 5.1, 6.7, 6.8, 6.9**
 
-Runs every calendar day for all active accounts.
+Runs every calendar day for all active accounts. NO rounding—accumulates full precision in micro-dollars.
 
 ```typescript
-async function accrueInterestJob(tx: PrismaTransaction, dayDate: Date): Promise<void> {
+async function accrueInterestJob(tx: PrismaTransaction, dayDate: string): Promise<void> {
+  // Check for duplicate execution
+  const existing = await tx.jobRun.findUnique({
+    where: { jobName_sandboxDate: { jobName: 'accrueInterest', sandboxDate: dayDate } }
+  });
+  if (existing) return; // Already processed
+  
   const accounts = await tx.account.findMany({
     where: { status: 'ACTIVE' }
   });
@@ -729,45 +915,53 @@ async function accrueInterestJob(tx: PrismaTransaction, dayDate: Date): Promise<
   for (const account of accounts) {
     // Skip if CD has matured
     if (account.accountType === 'CD' && account.maturityDate) {
-      if (isSameDay(dayDate, account.maturityDate) || isAfter(dayDate, account.maturityDate)) {
+      if (dayDate === account.maturityDate || dayDate > account.maturityDate) {
         continue; // CD does not accrue on maturity day or after
       }
     }
     
-    // Calculate daily interest
-    const principal = account.postedBalanceCents + account.accruedInterestCents;
-    let rate = account.annualInterestRate;
+    // Calculate daily interest in micro-dollars (NO rounding)
+    const principal = account.postedBalanceMicroDollars + account.accruedInterestMicroDollars;
+    let rateBps = account.annualInterestRateBps;
     
     // HYSA bonus
     if (account.accountType === 'HYSA' && account.referralBonusActive) {
-      rate += 0.0010; // +0.10 percentage points
+      rateBps += 10; // +0.10 percentage points = +10 basis points
     }
     
-    const dailyInterestCents = Math.round((principal * rate) / 365);
+    // Daily interest = (principal × rateBps) / (365 × 100)
+    // Divide by 36500 to convert basis points to daily rate
+    const dailyInterestMicroDollars = (principal * BigInt(rateBps)) / 36500n;
     
-    // Add to accrued interest
+    // Add to accrued interest (NO rounding)
     await tx.account.update({
       where: { id: account.id },
       data: {
-        accruedInterestCents: account.accruedInterestCents + dailyInterestCents
+        accruedInterestMicroDollars: account.accruedInterestMicroDollars + dailyInterestMicroDollars
       }
     });
   }
 }
 ```
 
-**Decision**: Round after each daily calculation
-- **Rejected**: Accumulate fractional cents and round at monthly posting
-- **Rationale**: Matches real banking systems, prevents fractional cent drift over 90+ days, makes debugging easier
+**Decision**: NO rounding during accrual
+- **Rejected**: Round to cents after each daily calculation
+- **Rationale**: Prevents fractional cent loss over 90 days, matches expected values precisely
 
-### 2. Referral Bonus Check Job
+### 1. Referral Bonus Check Job
 
 **Validates: Requirements 6.3, 6.4, 6.5, 6.11**
 
-Runs every calendar day for all HYSA accounts.
+Runs every calendar day for all HYSA accounts. **Must run BEFORE accrual** so the bonus applies to the current day's interest.
 
 ```typescript
-async function referralBonusCheckJob(tx: PrismaTransaction, dayDate: Date): Promise<void> {
+async function referralBonusCheckJob(tx: PrismaTransaction, dayDate: string): Promise<void> {
+  // Check for duplicate execution
+  const existing = await tx.jobRun.findUnique({
+    where: { jobName_sandboxDate: { jobName: 'referralBonusCheck', sandboxDate: dayDate } }
+  });
+  if (existing) return;
+  
   const hysaAccounts = await tx.account.findMany({
     where: { accountType: 'HYSA' },
     include: { linkedAccounts: true }
@@ -791,32 +985,39 @@ async function referralBonusCheckJob(tx: PrismaTransaction, dayDate: Date): Prom
 
 **Validates: Requirements 4.6, 4.9**
 
-Runs every calendar day for all CD accounts.
+Runs every calendar day for all CD accounts. Posts remaining accrued interest, rounds to cents, and discards leftover micro-dollars.
 
 ```typescript
-async function checkCDMaturityJob(tx: PrismaTransaction, dayDate: Date): Promise<void> {
+async function checkCDMaturityJob(tx: PrismaTransaction, dayDate: string): Promise<void> {
+  // Check for duplicate execution
+  const existing = await tx.jobRun.findUnique({
+    where: { jobName_sandboxDate: { jobName: 'checkCDMaturity', sandboxDate: dayDate } }
+  });
+  if (existing) return;
+  
   const cdAccounts = await tx.account.findMany({
     where: {
       accountType: 'CD',
       status: 'ACTIVE',
-      maturityDate: { lte: dayDate }
+      maturityDate: dayDate // Exact match for maturity date
     }
   });
   
   for (const account of cdAccounts) {
-    if (!isSameDay(dayDate, account.maturityDate!)) {
-      continue; // Only post on exact maturity date
-    }
-    
     // Post any remaining accrued interest
-    if (account.accruedInterestCents > 0) {
-      const newBalance = account.postedBalanceCents + account.accruedInterestCents;
+    if (account.accruedInterestMicroDollars > 0n) {
+      // Round to cents (Math.round for half up)
+      const centsToPost = Number(account.accruedInterestMicroDollars) / 10000;
+      const roundedCents = Math.round(centsToPost);
+      const postedMicroDollars = BigInt(roundedCents) * 10000n;
+      
+      const newBalance = account.postedBalanceMicroDollars + postedMicroDollars;
       
       await tx.account.update({
         where: { id: account.id },
         data: {
-          postedBalanceCents: newBalance,
-          accruedInterestCents: 0,
+          postedBalanceMicroDollars: newBalance,
+          accruedInterestMicroDollars: 0n, // Clear all accrued (including leftover)
           status: 'MATURED'
         }
       });
@@ -825,9 +1026,9 @@ async function checkCDMaturityJob(tx: PrismaTransaction, dayDate: Date): Promise
         data: {
           accountId: account.id,
           transactionType: 'INTEREST_CREDIT',
-          amountCents: account.accruedInterestCents,
+          amountCents: roundedCents,
           description: 'Final Interest Credit (Maturity)',
-          balanceCents: newBalance,
+          balanceCents: Number(newBalance / 10000n),
           transactionDate: dayDate
         }
       });
@@ -845,25 +1046,39 @@ async function checkCDMaturityJob(tx: PrismaTransaction, dayDate: Date): Promise
 
 **Validates: Requirements 4.5, 5.9, 6.10**
 
-Runs only on the last banking day of the month.
+Runs only on the last banking day of the month. Rounds accrued micro-dollars to cents, posts to balance, carries leftover forward.
 
 ```typescript
-async function postMonthlyInterestJob(tx: PrismaTransaction, dayDate: Date): Promise<void> {
+async function postMonthlyInterestJob(tx: PrismaTransaction, dayDate: string): Promise<void> {
+  // Check for duplicate execution
+  const existing = await tx.jobRun.findUnique({
+    where: { jobName_sandboxDate: { jobName: 'postMonthlyInterest', sandboxDate: dayDate } }
+  });
+  if (existing) return;
+  
   const accounts = await tx.account.findMany({
     where: {
       status: 'ACTIVE',
-      accruedInterestCents: { gt: 0 }
+      accruedInterestMicroDollars: { gt: 0 }
     }
   });
   
   for (const account of accounts) {
-    const newBalance = account.postedBalanceCents + account.accruedInterestCents;
+    // Round to cents (Math.round for half up)
+    const centsToPost = Number(account.accruedInterestMicroDollars) / 10000;
+    const roundedCents = Math.round(centsToPost);
+    const postedMicroDollars = BigInt(roundedCents) * 10000n;
+    
+    // Calculate leftover (carry forward)
+    const leftoverMicroDollars = account.accruedInterestMicroDollars - postedMicroDollars;
+    
+    const newBalance = account.postedBalanceMicroDollars + postedMicroDollars;
     
     await tx.account.update({
       where: { id: account.id },
       data: {
-        postedBalanceCents: newBalance,
-        accruedInterestCents: 0
+        postedBalanceMicroDollars: newBalance,
+        accruedInterestMicroDollars: leftoverMicroDollars // Carry leftover forward
       }
     });
     
@@ -871,9 +1086,9 @@ async function postMonthlyInterestJob(tx: PrismaTransaction, dayDate: Date): Pro
       data: {
         accountId: account.id,
         transactionType: 'INTEREST_CREDIT',
-        amountCents: account.accruedInterestCents,
+        amountCents: roundedCents,
         description: 'Monthly Interest Credit',
-        balanceCents: newBalance,
+        balanceCents: Number(newBalance / 10000n),
         transactionDate: dayDate
       }
     });
@@ -888,13 +1103,19 @@ async function postMonthlyInterestJob(tx: PrismaTransaction, dayDate: Date): Pro
 Runs only on the last banking day of the month, **after** interest posting.
 
 ```typescript
-async function assessMonthlyFeesJob(tx: PrismaTransaction, dayDate: Date): Promise<void> {
+async function assessMonthlyFeesJob(tx: PrismaTransaction, dayDate: string): Promise<void> {
+  // Check for duplicate execution
+  const existing = await tx.jobRun.findUnique({
+    where: { jobName_sandboxDate: { jobName: 'assessMonthlyFees', sandboxDate: dayDate } }
+  });
+  if (existing) return;
+  
   const savingsAccounts = await tx.account.findMany({
     where: { accountType: 'SAVINGS' }
   });
   
-  const FEE_THRESHOLD_CENTS = 500000; // $5,000.00
-  const MONTHLY_FEE_CENTS = 1000;     // $10.00
+  const FEE_THRESHOLD_MICRO = 50000000n; // $5,000.00
+  const MONTHLY_FEE_MICRO = 100000n;     // $10.00
   
   for (const account of savingsAccounts) {
     // Check fee waiver override
@@ -905,7 +1126,7 @@ async function assessMonthlyFeesJob(tx: PrismaTransaction, dayDate: Date): Promi
           transactionType: 'MONTHLY_FEE',
           amountCents: 0,
           description: 'Monthly Maintenance Fee (Waived)',
-          balanceCents: account.postedBalanceCents,
+          balanceCents: Number(account.postedBalanceMicroDollars / 10000n),
           transactionDate: dayDate
         }
       });
@@ -913,28 +1134,28 @@ async function assessMonthlyFeesJob(tx: PrismaTransaction, dayDate: Date): Promi
     }
     
     // Check balance threshold
-    if (account.postedBalanceCents < FEE_THRESHOLD_CENTS) {
-      const newBalance = account.postedBalanceCents - MONTHLY_FEE_CENTS;
+    if (account.postedBalanceMicroDollars < FEE_THRESHOLD_MICRO) {
+      const newBalance = account.postedBalanceMicroDollars - MONTHLY_FEE_MICRO;
       
       await tx.account.update({
         where: { id: account.id },
-        data: { postedBalanceCents: newBalance }
+        data: { postedBalanceMicroDollars: newBalance }
       });
       
       await tx.transaction.create({
         data: {
           accountId: account.id,
           transactionType: 'MONTHLY_FEE',
-          amountCents: -MONTHLY_FEE_CENTS,
+          amountCents: -1000,
           description: 'Monthly Maintenance Fee',
-          balanceCents: newBalance,
+          balanceCents: Number(newBalance / 10000n),
           transactionDate: dayDate
         }
       });
       
       // Log warning if balance goes negative
-      if (newBalance < 0) {
-        console.warn(`Account ${account.accountNumber} balance is negative: ${newBalance} cents`);
+      if (newBalance < 0n) {
+        console.warn(`Account ${account.accountNumber} balance is negative: ${newBalance} micro-dollars`);
       }
     } else {
       await tx.transaction.create({
@@ -943,7 +1164,7 @@ async function assessMonthlyFeesJob(tx: PrismaTransaction, dayDate: Date): Promi
           transactionType: 'MONTHLY_FEE',
           amountCents: 0,
           description: 'Monthly Maintenance Fee (Minimum Balance Met)',
-          balanceCents: account.postedBalanceCents,
+          balanceCents: Number(account.postedBalanceMicroDollars / 10000n),
           transactionDate: dayDate
         }
       });
@@ -954,21 +1175,7 @@ async function assessMonthlyFeesJob(tx: PrismaTransaction, dayDate: Date): Promi
 
 **Idempotency**:
 
-Each job checks for duplicates before creating transactions:
-
-```typescript
-const existing = await tx.transaction.findFirst({
-  where: {
-    accountId: account.id,
-    transactionType: 'MONTHLY_FEE',
-    transactionDate: dayDate
-  }
-});
-
-if (existing) {
-  return; // Already processed for this account and date
-}
-```
+Each job checks the `JobRun` table before executing to prevent duplicate processing for the same account and date.
 
 ---
 
@@ -1088,15 +1295,58 @@ async function endSession(): Promise<void> {
   
   // Restore in transaction
   await prisma.$transaction(async (tx) => {
-    // Delete all accounts and transactions
+    // Delete current session's job runs and test results
+    await tx.jobRun.deleteMany({});
+    await tx.testResult.deleteMany({});
+    
+    // Delete all accounts, transactions, and links
     await tx.transaction.deleteMany({});
     await tx.accountLink.deleteMany({});
     await tx.account.deleteMany({});
     
-    // Recreate from snapshot
+    // Recreate from snapshot with ORIGINAL IDs
     for (const accountData of snapshotData.accounts) {
       await tx.account.create({
-        data: deserializeAccount(accountData)
+        data: {
+          id: accountData.id, // Restore original ID
+          accountNumber: accountData.accountNumber,
+          accountType: accountData.accountType,
+          postedBalanceMicroDollars: BigInt(accountData.postedBalanceMicroDollars),
+          accruedInterestMicroDollars: BigInt(accountData.accruedInterestMicroDollars),
+          annualInterestRateBps: accountData.annualInterestRateBps,
+          openingDate: accountData.openingDate,
+          maturityDate: accountData.maturityDate,
+          status: accountData.status,
+          feeWaiverOverride: accountData.feeWaiverOverride,
+          referralBonusActive: accountData.referralBonusActive,
+          modified: false
+        }
+      });
+      
+      // Restore transactions with original IDs
+      for (const txData of accountData.transactions) {
+        await tx.transaction.create({
+          data: {
+            id: txData.id,
+            accountId: accountData.id,
+            transactionType: txData.transactionType,
+            amountCents: txData.amountCents,
+            description: txData.description,
+            balanceCents: txData.balanceCents,
+            transactionDate: txData.transactionDate
+          }
+        });
+      }
+    }
+    
+    // Restore account links with original IDs
+    for (const linkData of snapshotData.links) {
+      await tx.accountLink.create({
+        data: {
+          id: linkData.id,
+          hysaAccountId: linkData.hysaAccountId,
+          linkedAccountId: linkData.linkedAccountId
+        }
       });
     }
     
