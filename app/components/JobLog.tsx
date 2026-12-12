@@ -1,32 +1,33 @@
 "use client";
 
 import type { JobRunView } from "./types";
-import { errorText, table, td, th } from "./styles";
 
 export function JobLog({ runs, error }: { runs: JobRunView[] | null; error: string | null }) {
-  if (error) return <p style={errorText}>Error: {error}</p>;
-  if (runs === null) return <p>Loading job log…</p>;
-  if (runs.length === 0) return <p>No jobs have run yet.</p>;
+  if (error) return <p className="error-text">Error: {error}</p>;
+  if (runs === null) return <p className="muted">Loading job log…</p>;
+  if (runs.length === 0) return <p className="muted">No jobs have run yet. Jobs run for each day the clock moves forward.</p>;
 
   return (
-    <table style={table}>
+    <table>
       <thead>
         <tr>
-          <th style={th}>Sandbox date</th>
-          <th style={th}>Job</th>
-          <th style={th}>Status</th>
-          <th style={th}>Executed at (server time)</th>
-          <th style={th}>Error</th>
+          <th>Sandbox date</th>
+          <th>Job</th>
+          <th>Status</th>
+          <th>Executed at (server time)</th>
+          <th>Error</th>
         </tr>
       </thead>
       <tbody>
         {runs.map((r) => (
           <tr key={`${r.jobName}-${r.sandboxDate}`}>
-            <td style={td}>{r.sandboxDate}</td>
-            <td style={td}>{r.jobName}</td>
-            <td style={{ ...td, color: r.status === "SUCCESS" ? undefined : errorText.color }}>{r.status}</td>
-            <td style={td}>{new Date(r.executedAt).toLocaleString()}</td>
-            <td style={td}>{r.errorMessage ?? ""}</td>
+            <td>{r.sandboxDate}</td>
+            <td className="mono">{r.jobName}</td>
+            <td>
+              <span className={`pill ${r.status === "SUCCESS" ? "pill-green" : "pill-red"}`}>{r.status === "SUCCESS" ? "Success" : "Failure"}</span>
+            </td>
+            <td className="muted">{new Date(r.executedAt).toLocaleString()}</td>
+            <td className="error-text">{r.errorMessage ?? ""}</td>
           </tr>
         ))}
       </tbody>

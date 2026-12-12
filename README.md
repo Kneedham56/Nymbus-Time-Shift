@@ -29,9 +29,9 @@ npm run build     # expect: Compiled successfully
 Then in the browser:
 
 1. Test Results show **Not run**, because no time has passed.
-2. Click **Start Session**, then **+30 days**. The clock moves to Wednesday, February 3, 2027 and all three test cases show **PASS**. TEST-CD-001 shows $10,014.26 posted and $2.19 accrued.
+2. Click **Start session**, then **+30 days**. The clock moves to Wednesday, February 3, 2027 and all three test cases show **PASS**. TEST-CD-001 shows $10,014.26 posted and $2.19 accrued.
 3. Click an account to see its transactions. Deposit into a Savings or HYSA account and shift again; results still pass, because expected values include your deposit.
-4. Click **End Session**. Everything returns to January 4.
+4. Click **End session and restore**. Everything returns to January 4.
 
 Expected values for 30, 45, and 95 days are in [design.md](.kiro/specs/time-shift-sandbox/design.md#expected-values).
 
@@ -43,7 +43,7 @@ Expected values for 30, 45, and 95 days are in [design.md](.kiro/specs/time-shif
 | `npm test` | Unit and integration tests. Each test file uses its own `data/test-*.db`; the app database is not touched. |
 | `npm run build` | Production build |
 | `npm start` | Set up (if needed) and start the production server. Uses `$PORT` if set. |
-| `npm run reset` | Delete `data/sandbox.db`, migrate, and reseed. Stop the dev server first on Windows, because the file is locked while it runs. The **Reset** button in the UI does the same without stopping the server. |
+| `npm run reset` | Delete `data/sandbox.db`, migrate, and reseed. Stop the dev server first on Windows, because the file is locked while it runs. The **Reset sandbox** button in the UI does the same without stopping the server. |
 
 ### Troubleshooting
 

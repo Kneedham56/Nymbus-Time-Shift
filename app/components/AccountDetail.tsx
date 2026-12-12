@@ -3,7 +3,6 @@
 import { useEffect, useState } from "react";
 import type { AccountView, TransactionView } from "./types";
 import { api, statusLabel, typeLabel } from "./types";
-import { button, card, errorText, num, table, td, th } from "./styles";
 
 type Props = {
   account: AccountView;
@@ -12,6 +11,13 @@ type Props = {
   version: number;
   onChanged: () => void;
   onClose: () => void;
+};
+
+const TX_LABELS: Record<string, string> = {
+  DEPOSIT: "Deposit",
+  WITHDRAWAL: "Withdrawal",
+  INTEREST_CREDIT: "Interest Credit",
+  MONTHLY_FEE: "Monthly Maintenance Fee",
 };
 
 export function AccountDetail({ account, sessionActive, version, onChanged, onClose }: Props) {
@@ -33,6 +39,11 @@ export function AccountDetail({ account, sessionActive, version, onChanged, onCl
     };
   }, [account.accountNumber, version]);
 
+  useEffect(() => {
+    setAmount("");
+    setActionError(null);
+  }, [account.accountNumber]);
+
   async function move(kind: "deposit" | "withdraw") {
     setBusy(true);
     setActionError(null);
@@ -47,91 +58,94 @@ export function AccountDetail({ account, sessionActive, version, onChanged, onCl
     }
   }
 
-  const rows: [string, string][] = [
+  const fields: [string, string][] = [
     ["Type", typeLabel(account.accountType)],
     ["Status", statusLabel(account.status)],
-    ["Opening date", account.openingDate],
+    ["Opened", account.openingDate],
     ["Annual interest rate", `${account.annualRatePercent}%`],
     ["Posted balance", `$${account.posted}`],
     ["Accrued interest", `$${account.accrued}`],
   ];
-  if (account.accountType === "CD") rows.push(["Maturity date", account.maturityDate ?? "—"]);
-  if (account.accountType === "SAVINGS") rows.push(["Fee waiver override", account.feeWaiverOverride ? "Yes" : "No"]);
+  if (account.accountType === "CD") fields.push(["Maturity date", account.maturityDate ?? "—"]);
+  if (account.accountType === "SAVINGS") fields.push(["Fee waiver override", account.feeWaiverOverride ? "Yes" : "No"]);
   if (account.accountType === "HYSA") {
-    rows.push(["Referral bonus eligible", account.referralBonusActive ? "Yes" : "No"]);
-    rows.push(["Linked accounts", account.linkedAccounts.join(", ") || "None"]);
+    fields.push(["Referral bonus eligible", account.referralBonusActive ? "Yes (3+ linked accounts)" : "No (fewer than 3 linked)"]);
+    fields.push(["Linked accounts", account.linkedAccounts.join(", ") || "None"]);
   }
 
+  const cdLocked = account.accountType === "CD" && account.status !== "MATURED";
+
   return (
-    <section style={card}>
-      <h2 style={{ marginTop: 0 }}>
-        {account.accountNumber}{" "}
-        <button style={button} onClick={onClose}>
+    <section className="card">
+      <div className="card-head">
+        <div>
+          <h2 className="mono">{account.accountNumber}</h2>
+          <p>Account details and transaction history</p>
+        </div>
+        <button className="btn btn-sm" onClick={onClose}>
           Close
         </button>
-      </h2>
-
-      {account.status === "MATURED" && <p><strong>Matured</strong></p>}
-      {account.feeWaiverOverride && <p><strong>Fee Waiver Active</strong></p>}
-      {account.referralBonusActive && <p><strong>Referral Bonus Active: +0.10% annual interest rate</strong></p>}
-
-      <table style={{ ...table, width: "auto", marginBottom: 12 }}>
-        <tbody>
-          {rows.map(([k, v]) => (
-            <tr key={k}>
-              <td style={td}>{k}</td>
-              <td style={td}>{v}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-
-      <div style={{ marginBottom: 12 }}>
-        <input
-          aria-label="Amount in dollars"
-          placeholder="Amount, e.g. 100.00"
-          value={amount}
-          onChange={(e) => setAmount(e.target.value)}
-          style={{ marginRight: 8 }}
-        />
-        <button style={button} disabled={busy || !sessionActive} onClick={() => move("deposit")}>
-          Deposit
-        </button>
-        <button style={button} disabled={busy || !sessionActive} onClick={() => move("withdraw")}>
-          Withdraw
-        </button>
-        {!sessionActive && <span> Start a session to deposit or withdraw.</span>}
-        {actionError && <p style={errorText}>{actionError}</p>}
       </div>
+      <div className="card-body">
+        {account.status === "MATURED" && <div className="notice">Matured: this CD has paid its final interest and no longer accrues.</div>}
+        {account.feeWaiverOverride && <div className="notice">Fee Waiver Active: no monthly maintenance fee, whatever the balance.</div>}
+        {account.referralBonusActive && <div className="notice">Referral Bonus Active: +0.10% annual interest rate</div>}
 
-      <h3>Transactions</h3>
-      {txError && <p style={errorText}>Error: {txError}</p>}
-      {!txError && txs === null && <p>Loading transactions…</p>}
-      {txs && txs.length === 0 && <p>No transactions yet.</p>}
-      {txs && txs.length > 0 && (
-        <table style={table}>
-          <thead>
-            <tr>
-              <th style={th}>Date</th>
-              <th style={th}>Type</th>
-              <th style={th}>Description</th>
-              <th style={{ ...th, textAlign: "right" }}>Amount</th>
-              <th style={{ ...th, textAlign: "right" }}>Balance after</th>
-            </tr>
-          </thead>
-          <tbody>
-            {txs.map((t) => (
-              <tr key={t.id}>
-                <td style={td}>{t.date} 12:00 AM ET</td>
-                <td style={td}>{t.type.replace("_", " ")}</td>
-                <td style={td}>{t.description}</td>
-                <td style={num}>${t.amount}</td>
-                <td style={num}>${t.balanceAfter}</td>
+        <div className="detail-grid">
+          {fields.map(([k, v]) => (
+            <div key={k}>
+              <div className="field-label">{k}</div>
+              <div className="field-value">{v}</div>
+            </div>
+          ))}
+        </div>
+
+        <h3 style={{ marginBottom: 8 }}>Deposit or withdraw</h3>
+        {cdLocked ? (
+          <p className="muted">Deposits and withdrawals are not allowed on CDs until maturity.</p>
+        ) : (
+          <div className="row">
+            <input aria-label="Amount in dollars" placeholder="Amount, e.g. 100.00" value={amount} onChange={(e) => setAmount(e.target.value)} />
+            <button className="btn btn-primary" disabled={busy || !sessionActive} onClick={() => move("deposit")}>
+              Deposit
+            </button>
+            <button className="btn" disabled={busy || !sessionActive} onClick={() => move("withdraw")}>
+              Withdraw
+            </button>
+            {!sessionActive && <span className="muted">Start a session first.</span>}
+          </div>
+        )}
+        {actionError && <div className="alert alert-error">{actionError}</div>}
+
+        <h3 style={{ margin: "20px 0 8px" }}>Transactions</h3>
+        {txError && <p className="error-text">Error: {txError}</p>}
+        {!txError && txs === null && <p className="muted">Loading transactions…</p>}
+        {txs && txs.length === 0 && <p className="muted">No transactions yet. Interest posts on the last banking day of each month.</p>}
+        {txs && txs.length > 0 && (
+          <table>
+            <thead>
+              <tr>
+                <th>Date (ET)</th>
+                <th>Type</th>
+                <th>Description</th>
+                <th className="num">Amount</th>
+                <th className="num">Balance after</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
+            </thead>
+            <tbody>
+              {txs.map((t) => (
+                <tr key={t.id}>
+                  <td>{t.date} 12:00 AM</td>
+                  <td>{TX_LABELS[t.type] ?? t.type}</td>
+                  <td className="muted">{t.description}</td>
+                  <td className="num">${t.amount}</td>
+                  <td className="num">${t.balanceAfter}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
     </section>
   );
 }

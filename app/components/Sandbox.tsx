@@ -9,7 +9,6 @@ import { JobLog } from "./JobLog";
 import { TestResults } from "./TestResults";
 import type { AccountView, JobRunView, SandboxState, TestCaseResult } from "./types";
 import { api, longDate } from "./types";
-import { button, card, errorText, okText } from "./styles";
 
 type Progress = { date: string; day: number; totalDays: number };
 type Message = { kind: "ok" | "error"; text: string } | null;
@@ -126,121 +125,190 @@ export function Sandbox({ initialState }: { initialState: SandboxState }) {
   const shifting = busy && progress !== null && state.timeShiftActive;
   const pct = progress ? Math.round((progress.day / progress.totalDays) * 100) : 0;
 
+  // Where the user is in the workflow, for the step guide.
+  const resultsRan = cases !== null && cases.some((c) => c.status !== "NOT_RUN");
+  const step = !state.sessionActive ? 1 : resultsRan ? 3 : 2;
+  const steps = [
+    ["1. Start a session", "Saves a snapshot of all accounts so you can undo everything later."],
+    ["2. Move the clock forward", "Pick a date or +30 / +45 / +95 days. Every day's jobs run in order."],
+    ["3. Review the results", "Compare actual balances with independently calculated expected values."],
+    ["4. End the session", "Restores the snapshot. The clock returns to the session start."],
+  ];
+  const disabledReason = !state.sessionActive ? "Start a session first" : undefined;
+
   return (
-    <main style={{ fontFamily: "sans-serif", padding: 20, maxWidth: 1100, margin: "0 auto" }}>
-      <div style={{ background: "#b00020", color: "#fff", fontWeight: "bold", padding: 8, marginBottom: 16, textAlign: "center" }}>
-        SANDBOX ENVIRONMENT – TEST DATA ONLY
-      </div>
-
-      <header style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", flexWrap: "wrap" }}>
-        <h1 style={{ margin: 0 }}>TimeShift Sandbox</h1>
-        <p style={{ fontSize: 20, margin: 0 }}>
-          <strong>{`${longDate(state.currentDate)} 12:00 AM ET`}</strong>
-        </p>
-      </header>
-      {loadError.state && <p style={errorText}>Error: {loadError.state}</p>}
-
-      <section style={{ ...card, marginTop: 16 }}>
-        <p style={{ marginTop: 0 }}>
-          Session: <strong>{state.sessionActive ? "Active" : "Not started"}</strong>
-        </p>
-        <button style={button} disabled={busy || state.sessionActive} onClick={startSession}>
-          Start Session
-        </button>
-        <button style={button} disabled={busy || !state.sessionActive} onClick={endSession}>
-          End Session
-        </button>
-        <button style={button} disabled={busy} onClick={reset}>
-          Reset
-        </button>
-
-        <div style={{ marginTop: 12 }}>
-          <label>
-            Target date{" "}
-            <input type="date" value={target} onChange={(e) => setTarget(e.target.value)} disabled={busy} />
-          </label>{" "}
-          <button style={button} disabled={busy || !state.sessionActive || !target} onClick={() => shift(target)}>
-            Shift to Date
-          </button>
-          Quick:{" "}
-          {[30, 45, 95].map((n) => (
-            <button key={n} style={button} disabled={busy || !state.sessionActive} onClick={() => shift(addDays(state.currentDate, n))}>
-              +{n} days
-            </button>
-          ))}
-          {!state.sessionActive && <span> Start a session to shift time.</span>}
-        </div>
-
-        {progress && (
-          <div style={{ marginTop: 12 }}>
-            <div style={{ background: "#eee", height: 12, borderRadius: 6, overflow: "hidden" }}>
-              <div style={{ background: "#1565c0", width: `${pct}%`, height: "100%" }} />
-            </div>
-            <p style={{ margin: "4px 0" }}>
-              {shifting ? "Processing" : "Processed"} {progress.date}: {progress.day} / {progress.totalDays} days ({pct}%)
-            </p>
+    <>
+      <div className="banner">SANDBOX ENVIRONMENT – TEST DATA ONLY</div>
+      <header className="topbar">
+        <div className="topbar-inner">
+          <div className="brand">
+            TimeShift Sandbox
+            <small>Nymbus internal QA tool</small>
           </div>
+          <div className="clock">
+            <div className="clock-label">Sandbox date</div>
+            <div className="clock-value">{`${longDate(state.currentDate)} 12:00 AM ET`}</div>
+          </div>
+        </div>
+      </header>
+
+      <main className="page">
+        <h1 className="purpose">
+          Move this test bank&apos;s clock forward to confirm that daily interest, month-end posting, maintenance fees, and
+          referral bonuses run correctly, without waiting months in real time.
+        </h1>
+        {loadError.state && <div className="alert alert-error">Error: {loadError.state}</div>}
+
+        <ol className="steps" style={{ listStyle: "none", padding: 0 }}>
+          {steps.map(([title, text], i) => (
+            <li key={title} className={`step${i + 1 === step ? " current" : ""}${i + 1 < step ? " done" : ""}`}>
+              <strong>{title}</strong>
+              {text}
+            </li>
+          ))}
+        </ol>
+
+        <section className="card">
+          <div className="card-head">
+            <div>
+              <h2>Session and clock</h2>
+              <p>
+                Session:{" "}
+                <span className={`pill ${state.sessionActive ? "pill-green" : "pill-gray"}`}>
+                  {state.sessionActive ? "Active" : "Not started"}
+                </span>
+              </p>
+            </div>
+            <div className="row">
+              {state.sessionActive ? (
+                <button className="btn" disabled={busy} onClick={endSession}>
+                  End session and restore
+                </button>
+              ) : (
+                <button className="btn btn-primary" disabled={busy} onClick={startSession}>
+                  Start session
+                </button>
+              )}
+              <button className="btn btn-danger" disabled={busy} onClick={reset} title="Delete all data and reload the 6 test accounts">
+                Reset sandbox
+              </button>
+            </div>
+          </div>
+          <div className="card-body">
+            <div className="controls">
+              <div className="control-group">
+                <h3>Quick shift</h3>
+                <div className="row">
+                  {[30, 45, 95].map((n) => (
+                    <button
+                      key={n}
+                      className="btn btn-primary"
+                      disabled={busy || !state.sessionActive}
+                      title={disabledReason}
+                      onClick={() => shift(addDays(state.currentDate, n))}
+                    >
+                      +{n} days
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="control-group">
+                <h3>Shift to a specific date</h3>
+                <div className="row">
+                  <input type="date" aria-label="Target date" value={target} onChange={(e) => setTarget(e.target.value)} disabled={busy} />
+                  <button className="btn" disabled={busy || !state.sessionActive || !target} title={disabledReason} onClick={() => shift(target)}>
+                    Shift to date
+                  </button>
+                </div>
+              </div>
+            </div>
+            {!state.sessionActive && <p className="hint">Start a session to move the clock, make deposits, or create accounts.</p>}
+
+            {progress && (
+              <div className="progress">
+                <div className="progress-track">
+                  <div className="progress-fill" style={{ width: `${pct}%` }} />
+                </div>
+                <p>
+                  {shifting ? "Processing" : "Processed"} {progress.date}: day {progress.day} of {progress.totalDays} ({pct}%)
+                </p>
+              </div>
+            )}
+
+            {message && <div className={`alert ${message.kind === "ok" ? "alert-ok" : "alert-error"}`}>{message.text}</div>}
+          </div>
+        </section>
+
+        <section className="card">
+          <div className="card-head">
+            <div>
+              <h2>Test results</h2>
+              <p>
+                Expected values for {state.currentDate} are recalculated from the seed data plus your deposits and withdrawals,
+                separately from the job code.
+              </p>
+            </div>
+          </div>
+          <div className="card-body">
+            <TestResults cases={cases} error={loadError.results ?? null} />
+          </div>
+        </section>
+
+        <section className="card">
+          <div className="card-head">
+            <div>
+              <h2>Accounts</h2>
+              <p>Click an account to see its transactions, deposit, or withdraw.</p>
+            </div>
+            <button className="btn" disabled={!state.sessionActive} title={disabledReason} onClick={() => setCreating(true)}>
+              + Create account
+            </button>
+          </div>
+          {loadError.accounts ? (
+            <div className="card-body">
+              <p className="error-text">Error: {loadError.accounts}</p>
+            </div>
+          ) : (
+            <AccountList
+              accounts={accounts}
+              selected={selected}
+              onSelect={(n) => {
+                setSelected(n);
+                setCreating(false);
+              }}
+            />
+          )}
+        </section>
+
+        {creating && (
+          <CreateAccount
+            onCancel={() => setCreating(false)}
+            onCreated={async (n) => {
+              setCreating(false);
+              setMessage({ kind: "ok", text: `Created ${n}.` });
+              await refresh();
+              setSelected(n);
+            }}
+          />
         )}
 
-        {message && <p style={message.kind === "ok" ? okText : errorText}>{message.text}</p>}
-      </section>
-
-      <section style={card}>
-        <h2 style={{ marginTop: 0 }}>
-          Accounts{" "}
-          <button
-            style={button}
-            disabled={!state.sessionActive}
-            title={state.sessionActive ? undefined : "Start a session first"}
-            onClick={() => setCreating(true)}
-          >
-            + Create Account
-          </button>
-        </h2>
-        {loadError.accounts ? (
-          <p style={errorText}>Error: {loadError.accounts}</p>
-        ) : (
-          <AccountList accounts={accounts} selected={selected} onSelect={(n) => { setSelected(n); setCreating(false); }} />
+        {selectedAccount && (
+          <AccountDetail
+            account={selectedAccount}
+            sessionActive={state.sessionActive && !busy}
+            version={version}
+            onChanged={refresh}
+            onClose={() => setSelected(null)}
+          />
         )}
-      </section>
 
-      {creating && (
-        <CreateAccount
-          onCancel={() => setCreating(false)}
-          onCreated={async (n) => {
-            setCreating(false);
-            setMessage({ kind: "ok", text: `Created ${n}.` });
-            await refresh();
-            setSelected(n);
-          }}
-        />
-      )}
-
-      {selectedAccount && (
-        <AccountDetail
-          account={selectedAccount}
-          sessionActive={state.sessionActive && !busy}
-          version={version}
-          onChanged={refresh}
-          onClose={() => setSelected(null)}
-        />
-      )}
-
-      <section style={card}>
-        <h2 style={{ marginTop: 0 }}>Test Results</h2>
-        <p style={{ marginTop: 0, color: "#555" }}>
-          Expected values for {state.currentDate} are recalculated from the seed data plus your deposits and withdrawals,
-          separately from the job code.
-        </p>
-        <TestResults cases={cases} error={loadError.results ?? null} />
-      </section>
-
-      <section style={card}>
-        <details>
-          <summary style={{ cursor: "pointer", fontWeight: "bold" }}>View Logs (last 100 job runs)</summary>
-          <JobLog runs={runs} error={loadError.runs ?? null} />
-        </details>
-      </section>
-    </main>
+        <section className="card">
+          <details>
+            <summary>Job log (last 100 runs)</summary>
+            <JobLog runs={runs} error={loadError.runs ?? null} />
+          </details>
+        </section>
+      </main>
+    </>
   );
 }

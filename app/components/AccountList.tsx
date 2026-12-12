@@ -2,7 +2,6 @@
 
 import type { AccountView } from "./types";
 import { statusLabel, typeLabel } from "./types";
-import { badge, num, table, td, th } from "./styles";
 
 type Props = {
   accounts: AccountView[] | null;
@@ -11,40 +10,38 @@ type Props = {
 };
 
 export function AccountList({ accounts, selected, onSelect }: Props) {
-  if (accounts === null) return <p>Loading accounts…</p>;
-  if (accounts.length === 0) return <p>No accounts. Use Reset to reseed the sandbox.</p>;
+  if (accounts === null) return <p className="muted">Loading accounts…</p>;
+  if (accounts.length === 0) return <p className="muted">No accounts. Use Reset sandbox to reload the test accounts.</p>;
 
   return (
-    <table style={table}>
+    <table className="clickable">
       <thead>
         <tr>
-          <th style={th}>Account</th>
-          <th style={th}>Type</th>
-          <th style={{ ...th, textAlign: "right" }}>Posted</th>
-          <th style={{ ...th, textAlign: "right" }}>Accrued</th>
-          <th style={{ ...th, textAlign: "right" }}>Balance</th>
-          <th style={th}>Status</th>
+          <th>Account</th>
+          <th>Type</th>
+          <th className="num">Posted balance</th>
+          <th className="num">Accrued interest</th>
+          <th className="num">Total</th>
+          <th>Status</th>
         </tr>
       </thead>
       <tbody>
         {accounts.map((a) => (
-          <tr
-            key={a.accountNumber}
-            onClick={() => onSelect(a.accountNumber)}
-            style={{ cursor: "pointer", background: a.accountNumber === selected ? "#eef4ff" : undefined }}
-          >
-            <td style={td}>
-              {a.accountNumber}
-              {a.modified && <span style={badge("#888")}>modified</span>}
+          <tr key={a.accountNumber} onClick={() => onSelect(a.accountNumber)} className={a.accountNumber === selected ? "selected" : undefined}>
+            <td className="mono">{a.accountNumber}</td>
+            <td>
+              {typeLabel(a.accountType)} <span className="muted">· {a.annualRatePercent}%</span>
             </td>
-            <td style={td}>{typeLabel(a.accountType)}</td>
-            <td style={num}>${a.posted}</td>
-            <td style={num}>${a.accrued}</td>
-            <td style={num}>${a.total}</td>
-            <td style={td}>
-              {statusLabel(a.status)}
-              {a.feeWaiverOverride && <span style={badge("#6a4c93")}>Fee Waiver Active</span>}
-              {a.referralBonusActive && <span style={badge("#1b6e20")}>Referral Bonus</span>}
+            <td className="num">${a.posted}</td>
+            <td className="num">${a.accrued}</td>
+            <td className="num">
+              <strong>${a.total}</strong>
+            </td>
+            <td>
+              <span className={`pill ${a.status === "MATURED" ? "pill-gray" : "pill-green"}`}>{statusLabel(a.status)}</span>
+              {a.feeWaiverOverride && <span className="pill pill-amber">Fee Waiver Active</span>}
+              {a.referralBonusActive && <span className="pill pill-blue">Referral Bonus +0.10%</span>}
+              {a.modified && <span className="pill pill-gray">Changed by you</span>}
             </td>
           </tr>
         ))}

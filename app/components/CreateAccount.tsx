@@ -2,7 +2,6 @@
 
 import { useState } from "react";
 import { api } from "./types";
-import { button, card, errorText } from "./styles";
 
 type Props = { onCreated: (accountNumber: string) => void; onCancel: () => void };
 
@@ -35,41 +34,54 @@ export function CreateAccount({ onCreated, onCancel }: Props) {
     }
   }
 
-  const row = { display: "block", marginBottom: 8 };
   return (
-    <form style={card} onSubmit={submit}>
-      <h2 style={{ marginTop: 0 }}>Create Account</h2>
-      <label style={row}>
-        Account type{" "}
-        <select value={accountType} onChange={(e) => setType(e.target.value)}>
-          <option value="CD">CD</option>
-          <option value="SAVINGS">Savings</option>
-          <option value="HYSA">HYSA</option>
-        </select>
-      </label>
-      <label style={row}>
-        Initial balance ($) <input required value={initialBalance} onChange={(e) => setBalance(e.target.value)} placeholder="1000.00" />
-      </label>
-      <label style={row}>
-        Annual interest rate (%) <input required value={annualRatePercent} onChange={(e) => setRate(e.target.value)} placeholder="2.00" />
-      </label>
-      {accountType === "CD" && (
-        <label style={row}>
-          Maturity date <input required type="date" value={maturityDate} onChange={(e) => setMaturity(e.target.value)} />
-        </label>
-      )}
-      {accountType === "SAVINGS" && (
-        <label style={row}>
-          <input type="checkbox" checked={feeWaiverOverride} onChange={(e) => setWaiver(e.target.checked)} /> Fee waiver override
-        </label>
-      )}
-      <button style={button} type="submit" disabled={busy}>
-        {busy ? "Creating…" : "Create"}
-      </button>
-      <button style={button} type="button" onClick={onCancel}>
-        Cancel
-      </button>
-      {error && <p style={errorText}>{error}</p>}
+    <form className="card" onSubmit={submit}>
+      <div className="card-head">
+        <div>
+          <h2>Create test account</h2>
+          <p>Opens today on the sandbox clock with a TEST- account number. Removed when the session ends.</p>
+        </div>
+      </div>
+      <div className="card-body">
+        <div className="form-grid">
+          <label>
+            Account type
+            <select value={accountType} onChange={(e) => setType(e.target.value)}>
+              <option value="CD">CD</option>
+              <option value="SAVINGS">Savings</option>
+              <option value="HYSA">HYSA</option>
+            </select>
+          </label>
+          <label>
+            Initial balance ($)
+            <input required value={initialBalance} onChange={(e) => setBalance(e.target.value)} placeholder="1000.00" />
+          </label>
+          <label>
+            Annual interest rate (%)
+            <input required value={annualRatePercent} onChange={(e) => setRate(e.target.value)} placeholder="2.00" />
+          </label>
+          {accountType === "CD" && (
+            <label>
+              Maturity date
+              <input required type="date" value={maturityDate} onChange={(e) => setMaturity(e.target.value)} />
+            </label>
+          )}
+          {accountType === "SAVINGS" && (
+            <label className="check">
+              <input type="checkbox" checked={feeWaiverOverride} onChange={(e) => setWaiver(e.target.checked)} /> Fee waiver override
+            </label>
+          )}
+        </div>
+        <div className="row">
+          <button className="btn btn-primary" type="submit" disabled={busy}>
+            {busy ? "Creating…" : "Create account"}
+          </button>
+          <button className="btn" type="button" onClick={onCancel}>
+            Cancel
+          </button>
+        </div>
+        {error && <div className="alert alert-error">{error}</div>}
+      </div>
     </form>
   );
 }
