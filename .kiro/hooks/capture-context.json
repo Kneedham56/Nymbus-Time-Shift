@@ -1,0 +1,23 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "log-user-prompt",
+      "description": "Saves every prompt to docs/ai-log as it is sent",
+      "trigger": "UserPromptSubmit",
+      "action": {
+        "type": "command",
+        "command": "powershell -NoProfile -ExecutionPolicy Bypass -File .kiro/hooks/capture-context.ps1 -HookEvent Prompt"
+      }
+    },
+    {
+      "name": "log-agent-stop",
+      "description": "Saves what changed each time Kiro finishes a turn",
+      "trigger": "Stop",
+      "action": {
+        "type": "command",
+        "command": "powershell -NoProfile -ExecutionPolicy Bypass -File .kiro/hooks/capture-context.ps1 -HookEvent Stop"
+      }
+    }
+  ]
+}
