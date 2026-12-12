@@ -83,7 +83,7 @@ These assumptions are made to enable prototype development and may change when i
 - **Time Shift**: The act of accelerating the sandbox clock forward by a specified number of days, triggering all scheduled jobs for each simulated day
 - **Sandbox**: An isolated testing environment that does not interact with production or other lower environments
 - **Banking Day**: A weekday (Monday–Friday) that is not a US federal holiday
-- **Annual Interest Rate**: The yearly percentage rate used to calculate interest on deposits (also called APR for annual percentage rate)
+- **Annual Interest Rate**: The yearly percentage rate used to calculate interest on deposits
 - **Posted Balance**: The account balance after the last monthly interest posting or fee assessment
 - **Accrued Interest**: Interest earned since the last monthly posting but not yet added to the balance
 - **Daily Compounding**: Interest is calculated daily based on the current posted balance plus accrued interest, then added to accrued interest
