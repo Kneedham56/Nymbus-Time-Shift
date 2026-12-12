@@ -114,8 +114,6 @@ These assumptions are made to enable prototype development and may change when i
 
 1.7 WHEN the user ends or abandons a session, THE system SHALL restore the saved snapshot from criterion 1.1, overwriting any changes made during the session.
 
-1.8 WHEN a new session begins, THE system SHALL start with the sandbox at the last restored snapshot state (or the initial state if no snapshot exists).
-
 #### Future State (Not Implemented in MVP)
 
 - **Session Persistence**: Sessions will be saved with metadata (start date, end date, duration, test accounts) and displayed in a dashboard.
@@ -161,11 +159,13 @@ These assumptions are made to enable prototype development and may change when i
 
 #### Acceptance Criteria
 
-3.1 THE system SHALL execute the following scheduled jobs at end-of-day on each banking day (weekdays that are not US federal holidays). These jobs run on every calendar day that qualifies as a banking day, and monthly jobs run only on the last banking day of the month:
-   - Daily interest calculation (runs every calendar day, including weekends and holidays)
-   - Monthly interest posting (last banking day of the month only)
-   - Monthly maintenance fee assessment (last banking day of the month only, after interest posting)
-   - Daily referral bonus eligibility check (runs every calendar day, including weekends and holidays)
+3.1 THE system SHALL process every calendar day sequentially during a time shift—the clock never jumps over a day. For each calendar day, THE system SHALL execute these jobs:
+   - Daily interest calculation (runs every calendar day)
+   - Daily referral bonus eligibility check (runs every calendar day)
+   - Monthly interest posting (runs only on the last banking day of the month)
+   - Monthly maintenance fee assessment (runs only on the last banking day of the month, after interest posting)
+   
+   Exception: When a CD reaches maturity, its final interest posting runs immediately regardless of the day of week or holiday status.
 
 3.2 WHEN a scheduled job is triggered, THE system SHALL process all eligible accounts in the sandbox.
 
@@ -343,7 +343,7 @@ These assumptions are made to enable prototype development and may change when i
 
 8.1 THE system SHALL define a banking day as any weekday (Monday–Friday) that is not a US federal holiday.
 
-8.2 WHEN the sandbox clock advances to a Saturday or Sunday, THE system SHALL skip scheduled job execution (posting and fee assessment) and accrue interest anyway, advancing to the next weekday.
+8.2 WHEN the sandbox clock advances, THE system SHALL process every calendar day sequentially—the clock never jumps over a day. Interest accrues and referral checks run for every calendar day. Scheduled job execution (posting and fee assessment) skips weekends and holidays.
 
 8.3 THE system SHALL maintain a hardcoded list of US federal holidays following the Federal Reserve holiday schedule for the years 2024–2030, including:
    - New Year's Day (January 1)
@@ -358,13 +358,13 @@ These assumptions are made to enable prototype development and may change when i
    - Thanksgiving (fourth Thursday in November)
    - Christmas (December 25)
 
-8.4 WHEN the sandbox clock advances to a US federal holiday, THE system SHALL skip scheduled job execution and accrue interest anyway, advancing to the next banking day.
+8.4 WHEN the sandbox clock advances to a US federal holiday, THE system SHALL process the day for interest accrual and referral checks but skip posting and fee assessment jobs.
 
 8.5 IF a holiday falls on a Saturday, THEN THE system SHALL observe the holiday on Saturday (not moved to Friday).
 
 8.6 IF a holiday falls on a Sunday, THEN THE system SHALL observe the holiday on Monday (the following day).
 
-8.7 WHEN the last banking day of the month falls on a weekend or holiday, THE system SHALL execute monthly jobs (interest posting, fee assessment) on the last banking day before the month ends.
+8.7 WHEN the last banking day of the month is reached, THE system SHALL execute monthly jobs (interest posting first, then fee assessment) on that banking day.
 
 #### Future State (Not Implemented in MVP)
 
