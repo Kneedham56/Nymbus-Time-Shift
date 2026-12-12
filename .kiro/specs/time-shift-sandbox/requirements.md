@@ -429,7 +429,7 @@ These assumptions are made to enable prototype development and may change when i
 
 10.6 FOR the HYSA referral bonus test case: THE system SHALL verify that HYSAs with 3 or more linked accounts earn interest at (Base Rate + 0.10%), and HYSAs with fewer linked accounts earn interest at the base rate only.
 
-10.7 THE system SHALL display the test results in the UI in a clear format showing pass/fail status, expected vs. actual values, and explanations for any mismatches. If a seeded account or its balance is manually changed by the user during the session, THE system SHALL show its result as "Not checked" instead of a pass or fail.
+10.7 THE system SHALL display the test results in the UI in a clear format showing pass/fail status, expected vs. actual values, and explanations for any mismatches. Deposits and withdrawals the user makes on a seeded account SHALL be included in that account's expected values, so the account is still checked (for example, the HYSA referral bonus still applies after a deposit). Before any day has been processed, THE system SHALL show results as "Not run" instead of a pass or fail.
 
 10.8 THE system SHALL start all sessions with a fixed sandbox start date of Monday, January 4, 2027. All seeded test accounts are created on this date:
    - CD: Opened January 4, 2027; matures April 4, 2027

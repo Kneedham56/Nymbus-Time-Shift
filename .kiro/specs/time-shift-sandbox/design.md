@@ -2,254 +2,169 @@
 
 ## Overview
 
-The TimeShift Sandbox is a prototype time-travel testing environment for banking scheduled operations. It allows QA engineers to accelerate the sandbox clock forward by days, weeks, or months and validate that interest posting, fee assessment, and referral bonuses execute correctly without waiting in real time.
+The TimeShift Sandbox is a **proof-of-concept prototype** for testing scheduled banking jobs. QA engineers move the sandbox clock forward by days, weeks, or months and check that interest posting, fee assessment, and referral bonuses ran correctly, without waiting in real time.
 
-**Key Properties:**
-- Single-instance demo on Railway with persistent SQLite database
-- Session-based testing: start snapshot, shift forward, end to restore
-- Independent test validation that never imports the job code
-- Accounts stored with BigInt micro-dollars ($1 = 1,000,000)
-- All dates as "YYYY-MM-DD" text strings, never converted to system time
+**Key properties**
+- One Next.js app with a SQLite database. Runs locally; a Railway deploy is optional.
+- Session-based testing: start (snapshot), shift forward, end (restore).
+- A results checker that recalculates expected values without using the job code.
+- Money is BigInt micro-dollars ($1 = 1,000,000). Rates are Int basis points.
+- Dates are "YYYY-MM-DD" text and never converted to the server's local time.
+
+### Prototype scope
+
+This build favors a quick, readable implementation over production hardening. Items marked **[Prototype]** in this document are simplifications that need further due diligence before any production use. They are collected in [Production Due Diligence](#production-due-diligence).
 
 ---
 
 ## Architecture
 
 ```
-┌─────────────────────────────────────┐
-│      React / Next.js App            │
-├─────────────────────────────────────┤
-│  UI Components     API Routes       │
-│  (account list,    (/api/*)         │
-│   session, time    (REST)           │
-│   shift, results)                   │
-└────────┬────────────────────────────┘
-         │
-         ▼
-┌─────────────────────────────────────┐
-│   Time Shift Engine                 │
-│   - Day iterator                    │
-│   - Job orchestrator                │
-│   - Transaction wrapper             │
-└────────┬────────────────────────────┘
-         │
-         ▼
-┌─────────────────────────────────────┐
-│   Scheduled Jobs (Daily & Monthly)  │
-│   - Interest accrual                │
-│   - Referral check                  │
-│   - Interest posting                │
-│   - Fee assessment                  │
-│   - CD maturity handling            │
-└────────┬────────────────────────────┘
-         │
-         ▼
-┌─────────────────────────────────────┐
-│   Prisma ORM + SQLite               │
-└─────────────────────────────────────┘
+Browser (single page, app/page.tsx + client components)
+   │  fetch
+   ▼
+Next.js API routes (app/api/*)
+   │
+   ├── lib/timeShiftEngine.ts   day loop, one DB transaction per day
+   │      └── lib/jobs.ts       referral, accrual, maturity, posting, fees
+   ├── lib/sessions.ts          start / end / reset
+   ├── lib/resultsChecker.ts    independent expected values
+   ├── lib/dates.ts             date math + banking calendar
+   └── lib/money.ts             interest, rounding, dollar parsing
+   │
+   ▼
+Prisma + SQLite (data/sandbox.db)
 ```
 
 ---
 
 ## Data Model
 
-### Core Tables
-
 **Account**
-- `id`: string (cuid)
-- `accountNumber`: string (unique, starts "TEST-")
-- `accountType`: string ("CD", "SAVINGS", "HYSA")
+- `id`, `accountNumber` (unique, must start with "TEST-")
+- `accountType`: "CD" | "SAVINGS" | "HYSA"
 - `postedBalanceMicroDollars`: BigInt
-- `accruedInterestMicroDollars`: BigInt
-- `annualInterestRateBps`: Int (basis points, e.g. 200 = 2.00%)
-- `openingDate`: string ("YYYY-MM-DD")
-- `maturityDate`: string ("YYYY-MM-DD", NULL for non-CDs)
-- `status`: string ("ACTIVE", "MATURED")
-- `feeWaiverOverride`: boolean (Savings only)
-- `referralBonusActive`: boolean (HYSA only, computed daily)
-- `modified`: boolean (true if user manually changed it during session)
+- `accruedInterestMicroDollars`: BigInt (may be slightly negative, see Interest Posting)
+- `annualInterestRateBps`: Int (200 = 2.00%)
+- `openingDate`, `maturityDate` (CDs only): "YYYY-MM-DD"
+- `status`: "ACTIVE" | "MATURED"
+- `feeWaiverOverride`: Boolean (Savings)
+- `referralBonusActive`: Boolean (HYSA, set daily)
+- `modified`: Boolean, true once the user deposits, withdraws, or creates the account during a session
 
-**AccountLink**
-- `id`: string (cuid)
-- `hysaAccountId`: string (foreign key)
-- `linkedAccountId`: string (foreign key)
-- Unique constraint on (hysaAccountId, linkedAccountId)
+**AccountLink**: `hysaAccountId` → `linkedAccountId`, unique pair.
 
 **Transaction**
-- `id`: string (cuid)
-- `accountId`: string (foreign key)
-- `transactionType`: string ("DEPOSIT", "WITHDRAWAL", "INTEREST_CREDIT", "MONTHLY_FEE")
-- `amountMicroDollars`: BigInt
-- `transactionDate`: string ("YYYY-MM-DD")
-- `description`: string
+- `accountId`, `transactionType`: "DEPOSIT" | "WITHDRAWAL" | "INTEREST_CREDIT" | "MONTHLY_FEE"
+- `amountMicroDollars`: BigInt (negative for withdrawals and fees, 0 for "No fee assessed")
+- `balanceAfterMicroDollars`: BigInt, posted balance after this transaction (requirement 7.3)
+- `transactionDate`: "YYYY-MM-DD", `description`, `createdAt`
 
-**SandboxState** (single row, id=1)
-- `currentDate`: string ("YYYY-MM-DD")
-- `sessionActive`: boolean
-- `timeShiftActive`: boolean
-- `snapshotId`: string (FK to Snapshot, nullable)
+**SandboxState** (one row, id = 1): `currentDate`, `sessionActive`, `timeShiftActive`, `snapshotId`.
 
-**Snapshot**
-- `id`: string (cuid)
-- `date`: string ("YYYY-MM-DD", when taken)
-- `data`: string (JSON: accounts, links, transactions, jobs, currentDate)
+**Snapshot**: `date`, `data` (JSON of accounts, links, transactions, job runs, clock).
 
-**JobRun**
-- `id`: string (cuid)
-- `jobName`: string
-- `sandboxDate`: string ("YYYY-MM-DD")
-- `status`: string ("SUCCESS", "FAILURE")
-- `errorMessage`: string (nullable)
-- Unique constraint on (jobName, sandboxDate): prevents duplicate execution
+**JobRun**: `jobName`, `sandboxDate`, `status` ("SUCCESS" | "FAILURE"), `errorMessage`. Unique on (jobName, sandboxDate).
+
+Test results are calculated on request and not stored.
 
 ---
 
 ## Money & Rates
 
-**BigInt Micro-Dollars**
-- $1.00 = 1,000,000n
-- $0.01 = 10,000n
-- Do all arithmetic in micro-dollars with BigInt. Never convert to Number for calculations.
+- $1.00 = 1,000,000n; $0.01 = 10,000n. All math in BigInt.
+- Fee threshold $5,000 = 5,000,000,000n. Monthly fee $10 = 10,000,000n.
+- Referral bonus: +10 bps.
 
-**Interest Rates**
-- Stored as Int basis points
-- 200 = 2.00%, 50 = 0.50%, 410 = 4.10%
-
-**Daily Interest Calculation**
+**Daily interest** (truncates, no rounding during accrual):
 ```
-dailyInterest = (posted + accrued) * rateBps / 3650000n
+dailyInterest = (posted + accrued) * rateBps / 3,650,000n
 ```
-Result is always a BigInt (since rateBps is an integer). No rounding during accrual.
+If posted + accrued ≤ 0, the day earns 0.
 
-**Interest Posting**
-When posting accrued interest (last banking day of month, or CD maturity):
+**Interest posting** (last banking day of month, or CD maturity):
 ```
-centsToPost = (accrued + 5000n) / 10000n       // Round half up: 5000 = 0.5 cents
-postedMicroDollars = centsToPost * 10000n
-leftover = accrued - postedMicroDollars         // Carry to next period
-posted = posted + postedMicroDollars
-accrued = leftover
+postedAmount = (accrued + 5,000n) / 10,000n * 10,000n   // round half up to the cent
+leftover     = accrued - postedAmount                     // carried to next period
 ```
-At CD maturity, also set `accrued = 0n` (discard leftover).
+The leftover can be negative by up to half a cent when accrued rounds up. It is carried as is. This was checked by replaying these rules against the Expected Values table: carrying the negative leftover reproduces all 18 values, clamping it at 0 does not. At CD maturity the leftover is discarded (accrued = 0).
 
-**Fee Threshold & Amount**
-- Threshold: $5,000 = 5000000000n
-- Monthly fee: $10 = 10000000n
+Posting only runs when accrued > 0. An INTEREST_CREDIT transaction is written only when postedAmount > 0.
 
-**Zero or Negative Principal**
-If posted + accrued ≤ 0, that day earns no interest (dailyInterest = 0n).
+**Display**: amounts are shown in dollars, rounded half up to the cent. Posted balances are always whole cents; accrued interest is rounded for display only.
+
+**Dollar input**: deposits, withdrawals, and new accounts take dollar text ("1234.56"). Empty text, non-numbers, negatives, and more than 2 decimals are rejected (`parseDollars`).
 
 ---
 
-## Dates
+## Dates & Banking Calendar
 
-All sandbox dates are stored and transmitted as "YYYY-MM-DD" text strings. The clock starts at "2027-01-04" (Monday).
-
-**Time Shift Semantics**
-- Shifting to date D processes end-of-day for dates [current, current+1, ..., D-1], then sets clock to D.
-- Example: shift from "2027-01-04" to "2027-02-03" processes Jan 4 through Feb 2 (30 days) and lands on Feb 3.
-
-**UI Display**
-- Header shows "2027-01-04 12:00 AM ET"
-- Do not convert to other time zones.
-
-**Banking Days**
-- Monday–Friday, excluding US federal holidays (hardcoded for 2024–2030)
-- Interest accrues every calendar day (including weekends and holidays)
-- Jobs (posting, fees) run only on banking days, except CD maturity (runs on any day)
+- Clock starts at "2027-01-04" (Monday).
+- Shifting to date D processes end of day for every date from the current date through D − 1, then sets the clock to D. Example: 2027-01-04 → 2027-02-03 processes Jan 4 through Feb 2 (30 days).
+- The header shows the sandbox date with a fixed "12:00 AM ET" label (requirements 1.2, 7.7). **[Prototype]** There is no real time of day.
+- Banking day: Monday–Friday and not a federal holiday.
+- Holidays 2024–2030 are hardcoded (requirement 8.3). A holiday on Saturday stays on Saturday, so Friday is a banking day (8.5). A holiday on Sunday is observed Monday (8.6).
+- Target dates must be after the current date and no later than 2030-12-31 (1.3, 1.4).
 
 ---
 
 ## Daily Processing
 
-Each calendar day is one Prisma transaction. If any job fails, the entire day rolls back and the shift stops.
+Each calendar day runs in one Prisma transaction. If any job throws, the whole day rolls back and the shift stops.
 
-**Job Execution Order (Every Calendar Day)**
+**Job order for each day**
 
-1. **Referral Bonus Check** (all days)
-   - For each HYSA: count linked accounts
-   - If count ≥ 3, set `referralBonusActive = true`; else set to `false`
-   
-2. **Interest Accrual** (all days)
-   - For each ACTIVE account: `dailyInterest = (posted + accrued) * rateBps / 3650000n`
-   - For HYSA with `referralBonusActive = true`: add 10 bps to rateBps
-   - If posted + accrued ≤ 0, skip accrual for that day
-   - Skip accrual on CD maturity day
-   - `accrued = accrued + dailyInterest`
+1. **referral-check** (every day): HYSA with ≥ 3 linked accounts gets `referralBonusActive = true`, otherwise false.
+2. **interest-accrual** (every day): for each ACTIVE account, add `dailyInterest` to accrued. HYSA uses rate + 10 bps when the flag is true. A CD does not accrue on its maturity day (4.8). Accounts accrue starting on their opening day (4.7).
+3. **cd-maturity** (every day, any weekday or holiday): for each ACTIVE CD whose maturity date is today, post accrued interest, set accrued = 0, set status = "MATURED".
+4. **interest-posting** (last banking day of the month only): post accrued interest for each ACTIVE account with accrued > 0, carrying the leftover.
+5. **fee-assessment** (last banking day of the month only, after posting): for each ACTIVE Savings account, write one MONTHLY_FEE transaction:
+   - Waiver on: amount $0, "No fee assessed – fee waiver active"
+   - Posted ≥ $5,000: amount $0, "No fee assessed – balance at or above $5,000"
+   - Otherwise: amount −$10, "Monthly Maintenance Fee"
+   - If the fee makes the balance negative, the fee is still applied and a warning "Account balance is negative" is logged (9.5). This is not a job error.
 
-3. **CD Maturity Check** (all days)
-   - For each CD where today == maturityDate:
-     - Post accrued interest (centsToPost, leftover, discard leftover)
-     - Set `status = "MATURED"` and `accrued = 0n`
+**After the jobs**: write a SUCCESS JobRun row for each job that ran that day, and set the clock to the next day. Posting and fee jobs that did not run that day (not the last banking day) get no row.
 
-4. **Monthly Interest Posting** (last banking day of month only)
-   - For each ACTIVE account with accrued > 0:
-     - Post accrued interest (apply rounding rule, carry leftover)
+**On failure**: the day rolls back. Outside the transaction, write a FAILURE JobRun row (job name, date, error with account number) and append the same line to `data/job-errors.log` (9.2). Warnings are appended to the same file. The shift stops and returns the error. Retrying the day overwrites the FAILURE row.
 
-5. **Monthly Fee Assessment** (last banking day of month only, after posting)
-   - For each SAVINGS account:
-     - If `feeWaiverOverride = true`, skip
-     - Else if `posted < 5000000000n`, deduct 10000000n and create transaction
-
-**After All Jobs**
-- Update SandboxState.currentDate to next day
-- Record all job runs in JobRun table (one row per job per date, with status SUCCESS or FAILURE)
-
-**Failure & Rollback**
-- If any job fails during the transaction, Prisma rolls back the entire day
-- After rollback, save a failure record outside the transaction with real job name, date, account, and error
-- Stop the shift and return the error to the client
-- Retrying the same day replaces the failure record; SUCCESS records prevent re-execution
+**One shift at a time**: `timeShiftActive` is set at the start and cleared at the end, including on failure. **[Prototype]** If the server process dies mid-shift the flag stays set; `npm run reset` clears it.
 
 ---
 
 ## Sessions
 
-**Start Session**
-- Snapshot: serialize all accounts, links, transactions, job records, current date, and each account's `modified` flag
-- Store in Snapshot table as JSON
-- Set SandboxState: sessionActive=true, snapshotId=new ID
+- **Start**: requires no active session. Saves a JSON snapshot of all accounts (including `modified`), links, transactions, job runs, and the clock. Sets `sessionActive = true`.
+- **Continue**: choose a new target date and shift again. No restore.
+- **End**: restores the snapshot exactly (same IDs, balances, `modified` flags, clock), deletes everything created during the session, deletes the snapshot, sets `sessionActive = false`.
+- **Reset** (`npm run reset` or the Reset button): deletes all data and reseeds. Clock back to 2027-01-04.
 
-**Continue Session**
-- Select new target date and shift forward
-- Do not restore snapshot
+Shifting, deposits, withdrawals, and creating accounts all require an active session, so ending the session always undoes them.
 
-**End Session**
-- Restore snapshot: recreate all accounts, links, transactions, job records, and date, preserving each account's `modified` flag
-- Clear SandboxState: sessionActive=false, snapshotId=NULL
-- Delete job records and test results created during this session
-- Delete Snapshot record
-
-**Reset** (local and demo)
-- End any active session
-- Delete all accounts, links, transactions, job records, test results
-- Reload seed data
-- Set clock to "2027-01-04"
+**[Prototype]** The snapshot is a single JSON blob. That is fine for a handful of accounts; a real system would use database-level snapshots.
 
 ---
 
 ## Seed Data
 
-**Sandbox Start Date**: "2027-01-04"
+Start date 2027-01-04. Defined once in `prisma/seed.ts` and used by the app, `npm run reset`, the tests, and the results checker.
 
-| Account | Type | Posted | Accrued | Rate | Maturity |
-|---------|------|--------|---------|------|----------|
-| TEST-CD-001 | CD | $10,000.00 | $0.00 | 2.00% | 2027-04-04 |
-| TEST-SAVINGS-001 | Savings | $5,500.00 | $0.00 | 0.50% | — |
-| TEST-SAVINGS-002 | Savings | $3,000.00 | $0.00 | 0.50% | — |
-| TEST-SAVINGS-003 | Savings | $1,000.00 | $0.00 | 0.50% | (waiver) |
-| TEST-HYSA-001 | HYSA | $5,000.00 | $0.00 | 4.00% | — (3 linked) |
-| TEST-HYSA-002 | HYSA | $5,000.00 | $0.00 | 4.00% | — (2 linked) |
+| Account | Type | Posted | Rate | Notes |
+|---------|------|--------|------|-------|
+| TEST-CD-001 | CD | $10,000.00 | 2.00% | Matures 2027-04-04 (a Sunday) |
+| TEST-SAVINGS-001 | Savings | $5,500.00 | 0.50% | Fee pass |
+| TEST-SAVINGS-002 | Savings | $3,000.00 | 0.50% | Fee charged |
+| TEST-SAVINGS-003 | Savings | $1,000.00 | 0.50% | Fee waiver |
+| TEST-HYSA-001 | HYSA | $5,000.00 | 4.00% | 3 links → bonus |
+| TEST-HYSA-002 | HYSA | $5,000.00 | 4.00% | 2 links → no bonus |
 
-HYSA Links:
-- TEST-HYSA-001 → TEST-SAVINGS-001, TEST-SAVINGS-002, TEST-SAVINGS-003
-- TEST-HYSA-002 → TEST-SAVINGS-001, TEST-SAVINGS-002
+Links: HYSA-001 → SAVINGS-001, -002, -003. HYSA-002 → SAVINGS-001, -002.
 
 ---
 
 ## Expected Values
 
-Use this table in all examples and mockups. Rows show (posted / accrued) for each account at each milestone.
+Posted / accrued at each milestone, starting from a fresh seed. Integration tests must match these exactly. Never change a value here to make a test pass.
 
 | Account | 30 days (2027-02-03) | 45 days (2027-02-18) | 95 days (2027-04-09) |
 |---------|----------------------|----------------------|----------------------|
@@ -264,190 +179,137 @@ Use this table in all examples and mockups. Rows show (posted / accrued) for eac
 
 ## Results Checker
 
-A separate validation module that:
-1. Imports neither the job code nor the money helpers
-2. Accepts an account and sandbox date
-3. Recalculates expected posted balance and accrued interest from seed values, using the same posting dates and rounding rules
-4. Compares expected vs. actual
+`lib/resultsChecker.ts` recalculates expected values for each seeded account at the current sandbox date. Its inputs are the seed values in `prisma/seed.ts` plus the user's own DEPOSIT and WITHDRAWAL transactions. It never reads job output (interest credits, fees) as input.
 
-For each seeded account, the checker:
-- If `modified = false`, displays expected vs. actual with pass/fail
-- If `modified = true`, displays "Not checked" (user manually changed the account)
+- It has its own interest, rounding, maturity, and fee code. It does not import `lib/jobs.ts`, `lib/timeShiftEngine.ts`, or `lib/money.ts` (10.1, 10.4).
+- It does use `lib/dates.ts` for the banking calendar. **[Prototype]** A calendar bug would affect both sides; the calendar has its own tests (task 2).
+- A deposit or withdrawal dated D is applied before day D's end-of-day jobs, the same as in the sandbox. So a deposit changes the expected interest and fee, and the account is still checked (10.7). The HYSA referral bonus depends only on linked accounts, so deposits never change whether it applies.
+- Before any day has been processed (clock at 2027-01-04), every case shows "Not run".
+- Comparison is at the cent: posted balance and accrued interest rounded for display.
+- Accounts the user created are not part of any test case. The `modified` flag is only a UI label now.
 
----
+Test cases shown in the UI (10.2):
 
-## API Endpoints
+| Test case | Accounts |
+|-----------|----------|
+| 3-Month CD Interest Posting | TEST-CD-001 |
+| Savings Maintenance Fee | TEST-SAVINGS-001, -002, -003 |
+| HYSA Referral Bonus | TEST-HYSA-001, -002 |
 
-**GET /api/sandbox/state**
-- Returns: `{ currentDate: "2027-01-04", sessionActive: boolean, timeShiftActive: boolean }`
-
-**POST /api/sessions/start**
-- Saves snapshot, sets sessionActive=true
-- Error 400 if session already active
-
-**POST /api/sessions/end**
-- Restores snapshot, sets sessionActive=false
-- Error 400 if no active session
-
-**POST /api/time-shift**
-- Body: `{ targetDate: "2027-02-03" }`
-- Streams Server-Sent Events (progress updates)
-- Error 400 if no session, target in past, beyond calendar, or shift already running
-- Error 500 if job fails (includes job name, date, error)
-
-**GET /api/accounts**
-- Returns all accounts with current posted, accrued, total balance
-
-**GET /api/accounts/:accountNumber/transactions**
-- Returns transaction history for account
-
-**POST /api/accounts/:accountNumber/deposit**
-- Body: `{ amountCents: 100000 }` (note: cents not micro-dollars)
-- Sets `modified=true`
-
-**POST /api/accounts/:accountNumber/withdraw**
-- Body: `{ amountCents: 50000 }`
-- Sets `modified=true`
-
-**POST /api/accounts**
-- Body: `{ accountType, initialBalanceCents, annualInterestRate, feeWaiverOverride? }`
-- Creates new account
-- Requires active session
-
-**GET /api/test-results**
-- Returns validation results for each seeded account
-
-**POST /api/reset-demo**
-- Local and demo only; clears and reseeds
+Each row shows expected, actual, Pass/Fail/Not run, and a reason when values differ. A test case passes when every account in it passes.
 
 ---
 
-## UI Layout
+## API
+
+All responses are JSON. Money goes out as dollar strings ("10014.26") plus raw micro-dollar strings. Errors return `{ error: "message" }`.
+
+| Method | Path | Purpose | Errors |
+|--------|------|---------|--------|
+| GET | /api/state | `{ currentDate, sessionActive, timeShiftActive }` | |
+| POST | /api/sessions/start | Snapshot and start | 400 if a session is active |
+| POST | /api/sessions/end | Restore and end | 400 if no session |
+| POST | /api/reset | Delete all and reseed | 400 if a shift is running |
+| POST | /api/time-shift | Body `{ targetDate }`. Streams one JSON line per day: `{ date, day, totalDays }`, then `{ done, finalDate, days, jobsRun }` or `{ error, jobName, date, accountNumber }` | 400: no session, bad or past date, beyond 2030, shift running |
+| GET | /api/accounts | All accounts with posted, accrued, total, links | |
+| POST | /api/accounts | Body `{ accountType, initialBalance, annualRatePercent, maturityDate?, feeWaiverOverride? }` | 400: no session, invalid fields |
+| GET | /api/accounts/:number/transactions | Transaction history | 404 |
+| POST | /api/accounts/:number/deposit | Body `{ amount: "100.00" }` | 400: no session, CD not matured, bad amount |
+| POST | /api/accounts/:number/withdraw | Body `{ amount: "50.00" }` | 400: as deposit, or amount > posted balance |
+| GET | /api/test-results | Results checker output | |
+| GET | /api/job-runs | Last 100 job runs, newest first (9.4) | |
+
+**[Prototype]** No authentication. Anyone who can reach the server can reset it.
+
+---
+
+## UI
+
+One page.
 
 ```
-┌─────────────────────────────────────────┐
-│ TimeShift Sandbox  |  2027-01-04 12 AM  │
-│ SANDBOX – TEST DATA ONLY                │
-├─────────────────────────────────────────┤
-│                                         │
-│ [Start Session] [Continue] [End]        │
-│ Target: [________] [Shift to Date]      │
-│ Progress: 0 / 0 days (0%)               │
-│                                         │
-│ Accounts              [+ Create]        │
-│ TEST-CD-001       CD   $10,049.44 ✓     │
-│ TEST-SAVINGS-001  Sav  $5,506.56 ✓      │
-│ ... (5 more)                            │
-│                                         │
-│ Test Results                            │
-│ ✓ 3-Month CD                            │
-│ ✓ Savings Fees                          │
-│ ✓ HYSA Bonus                            │
-│                                         │
-└─────────────────────────────────────────┘
+SANDBOX ENVIRONMENT – TEST DATA ONLY
+TimeShift Sandbox            Monday, January 4, 2027 12:00 AM ET
+
+[Start Session] [End Session] [Reset]
+Target date [2027-02-03] [Shift]   Quick: [+30] [+45] [+95]
+Progress: 2027-01-20  16 / 30 days (53%)
+
+Accounts                                     [+ Create Account]
+TEST-CD-001       CD       $10,014.26  Active
+...
+(click a row for detail: fields, links, transactions, Deposit / Withdraw)
+
+Test Results
+3-Month CD Interest Posting   PASS
+  TEST-CD-001  expected 10,014.26 / 2.19  actual 10,014.26 / 2.19  Pass
+...
+
+Job Log (last 100)
 ```
+
+Indicators: "Matured" (4.9), "Fee Waiver Active" (5.8), "Referral Bonus Active: +0.10% annual interest rate" (6.12). Loading, empty, and error states are plain text.
 
 ---
 
 ## Error Handling
 
-**Input Errors** (HTTP 400)
-- Target date in past, equal to current, or beyond holiday calendar
-- Session not active when needed
-- Time shift already in progress
-- CD withdraw before maturity
-- Invalid account type or amount
-
-**Job Errors** (HTTP 500)
-- Account not found during job execution
-- Balance goes negative
-- Database constraint violation
-- Response includes job name, date, account, error message
-
-**System Errors** (HTTP 500)
-- Database connection failure
-- Transaction timeout
-- Snapshot serialization failure
-
-Rollback: Each day wrapped in Prisma transaction; failure rolls back entire day automatically.
+- **Input errors (400)**: bad target date, no active session, shift already running, CD deposit/withdraw before maturity ("Deposits and withdrawals are not allowed on CDs until maturity."), invalid amount or account fields, withdrawal above posted balance.
+- **Job errors**: any exception inside a job (missing data, constraint violation). The day rolls back. The response names the job, date, account, and error (9.1). Logged to JobRun and `data/job-errors.log`.
+- **Warnings**: negative balance after a fee. The fee is applied and the warning is logged. Not an error.
+- **System errors (500)**: database unavailable. The page shows the real error message, never a default date.
 
 ---
 
 ## Testing
 
-**Unit Tests** (Jest)
-- Banking calendar: holiday calculations, last banking day
-- Interest calculations: daily rate, posting rounding, leftover carry
-- Fee logic: threshold, waiver override
-- Referral bonus: activation at ≥3 linked accounts
+Jest with the node environment. Integration tests use a separate `data/test.db`.
 
-**Integration Tests**
-- 30-day shift: one interest post (Jan 29), one fee (if applicable)
-- 45-day shift: one post (Jan 29), no post (mid-month), no fees mid-month
-- 95-day shift: CD maturity on Apr 4, final post regardless of day of week
-- Idempotence: 30+15 day shift == 45-day shift
-- Session restore: end session returns all state to pre-session values
-- Failed job rollback: partial day rolls back, failure recorded outside transaction
-
-**Test Database**: Separate SQLite test.db, seeded before each suite.
+- Unit: calendar, date math, interest, rounding, dollar parsing (task 2).
+- Integration (task 3): 30, 45, and 95-day shifts match the Expected Values table; 30 + 15 days equals 45 days; a forced job failure rolls back the whole day and writes a FAILURE row; the results checker agrees with the table.
+- Sessions (task 4): start → deposit → shift → end restores everything exactly.
+- API (task 5): a full session through the route handlers.
 
 ---
 
-## Railway Deployment
+## Railway Deployment (optional)
 
-**Environment**
-```
-DATABASE_URL=file:/app/data/sandbox.db
-NODE_ENV=production
-```
+- `DATABASE_URL=file:/app/data/sandbox.db`, persistent volume at `/app/data`.
+- No Railway config file: Railway's default builder detects Next.js. Build `npm run build`; `npm start` runs `scripts/setup.js` (migrate, seed if empty) and then `next start`, which reads `$PORT`.
+- `prisma` and `tsx` are runtime dependencies because `npm start` uses them.
+- One replica only.
+- **[Prototype]** All visitors share one sandbox and one session.
 
-**Build**: `npm run build`
+---
 
-**Start**: `npm start` (uses $PORT from Railway)
+## Production Due Diligence
 
-**Persistent Volume**: /app/data mounted to persist sandbox.db across restarts.
+These were simplified for the prototype and need review before production use:
 
-**On First Deploy or After Reset**:
-- Check if database exists
-- If not, run Prisma migration and seed script
-- Start server
-
-**Shared Sandbox**: All visitors share one instance; one shift at a time (enforced by timeShiftActive flag).
+1. **Interest method**: actual/365 daily compounding with truncation, half-up posting, and negative leftover carry. Banks differ (actual/360, leap-year handling, rounding direction). Confirm with product and compliance.
+2. **Holiday calendar**: hardcoded 2024–2030. Production needs an official, updatable source.
+3. **Time zones**: one fixed "12:00 AM ET" label; no intraday processing or cutoff times.
+4. **Fee basis**: end-of-month posted balance, not average daily balance.
+5. **Snapshots**: JSON blob in one table; does not scale. Use database snapshots or per-session schemas.
+6. **Concurrency**: one shared sandbox, one shift at a time, flag-based lock that can get stuck if the process dies.
+7. **Security**: no authentication or authorization; reset is open to anyone.
+8. **Results checker independence**: shares the calendar module with the jobs.
+9. **Database**: SQLite. A Nymbus integration would move to the core's database and job framework.
+10. **Error log**: a plain text file; production needs structured logging and alerting.
 
 ---
 
 ## Future: Nymbus Core Integration
 
-**Current**:
-- Database: Prisma + SQLite (local/demo)
-- Jobs: Standalone TypeScript modules
-- API: Next.js routes
+1. Swap the Prisma datasource for the core database.
+2. Replace `lib/jobs.ts` with Nymbus job definitions behind the same interface.
+3. Replace API routes with Nymbus service clients and the UI with Nymbus components.
 
-**When Integrating with Nymbus**:
-1. Swap Prisma datasource to PostgreSQL (schema aligns with core tables)
-2. Replace job modules with Nymbus job definitions (keep interface contract)
-3. Replace API routes with Nymbus service clients
-4. Replace React UI with Nymbus standard components
+The time-shift engine and calendar logic carry over.
 
-**TimeShift Engine and BankingCalendar** remain unchanged (domain logic is portable).
+## Future: AI Prompts and MCP
 
----
-
-## Future: AI Prompt Control and MCP
-
-**AI Prompts**: Accept natural language commands
-- "Create 10 savings accounts with $1K–$10K balances"
-- "Shift 6 months, depositing $500 on the 1st of each month"
-
-**MCP Tools**: External systems call sandbox via MCP
-- `timeshift_create_account(type, balance, rate)`
-- `timeshift_execute_shift(targetDate)`
-- `timeshift_get_results()`
-
-**Use Cases**:
-- Conversational testing with LLM
-- Automated QA pipelines in CI/CD
-- Nymbus core uses MCP to validate features pre-release
+Natural language commands ("shift 6 months, depositing $500 on the 1st") and MCP tools (`timeshift_execute_shift`, `timeshift_get_results`) for CI pipelines. Out of scope for the MVP.
 
 ---
 
@@ -455,16 +317,16 @@ NODE_ENV=production
 
 | Decision | Chosen | Rejected | Reason |
 |----------|--------|----------|--------|
-| Framework | Next.js 15 App Router | Separate frontend/backend | Simpler local dev, single Railway instance, clean API boundaries |
-| Database | SQLite | PostgreSQL | Zero-config dev, Railway compatible, sufficient for MVP |
-| Processing | Day-by-day transaction | Batch process all days | Accurate progress reporting, clean rollback, easier debugging |
-| Money | BigInt micro-dollars | Integer cents | 90+ day precision without fractional cent loss |
-| Rates | Basis points (Int) | Floating-point % | Exact representation, no drift |
-| Session Image | JSON snapshot | Database-level backup | Simpler implementation, works for 6 seeded accounts |
-| Posting Rounding | Half up: (accrued+5000)/10000 | Banker's rounding | Standard practice, simpler to explain |
-| Calendar | Hardcoded holidays 2024–2030 | Federal Reserve API | MVP scope; can fetch later |
-| CD Maturity | Posts any day (even weekend) | Only banking days | Matches requirements, test visibility |
-| Interest Accrual | Every calendar day | Only banking days | Accurate compounding, matches banking practice |
+| Framework | Next.js 15 App Router | Separate frontend/backend | One app, one deploy |
+| Database | SQLite | PostgreSQL | Zero config for a prototype |
+| Processing | One transaction per day | One transaction for the whole shift | Progress reporting, clean rollback per day |
+| Money | BigInt micro-dollars | Integer cents | No fractional-cent loss over 90+ days |
+| Rates | Int basis points | Floating-point percent | Exact |
+| Posting | Half up, carry leftover (may be negative) | Clamp leftover at 0 | Matches the Expected Values table |
+| Progress | Streamed JSON lines from one POST | Polling, WebSockets | Least code |
+| Test results | Calculated on request | Stored table | Nothing to clean up |
+| Session image | JSON snapshot | Database backup | Simple for 6 accounts |
+| Calendar | Hardcoded 2024–2030 | Federal Reserve API | MVP scope |
 
 ---
 
@@ -472,14 +334,14 @@ NODE_ENV=production
 
 | Component | Status | Notes |
 |-----------|--------|-------|
-| Session Management | ✓ | Start, continue, end, reset |
-| Time Shift Engine | ✓ | Day iterator, transaction wrapper, failure rollback |
-| Scheduled Jobs | ✓ | Accrual, referral, posting, fees, CD maturity |
-| Banking Calendar | ✓ | Hardcoded holidays 2024–2030 |
-| Account Management | ✓ | View, create, deposit, withdraw |
-| Results Checker | ✓ | Independent validation, modified flag |
-| API | ✓ | Sessions, time shift, accounts, results, reset |
-| UI | ✓ | Account list, session controls, test results |
-| Error Handling | ✓ | Per-day rollback, failure logging |
-| Testing | ✓ | Unit and integration tests |
-| Railway Deployment | ✓ | SQLite persistent volume, seed on first run |
+| Session Management | Planned | Start, continue, end, reset |
+| Time Shift Engine | Planned | Day loop, per-day transaction, rollback |
+| Scheduled Jobs | Planned | Referral, accrual, maturity, posting, fees |
+| Banking Calendar | Planned | Hardcoded holidays 2024–2030 |
+| Account Management | Planned | View, create, deposit, withdraw |
+| Results Checker | Planned | Independent recalculation including user deposits and withdrawals |
+| API | Planned | Routes listed above |
+| UI | Planned | Single page |
+| Error Handling | Planned | Rollback, FAILURE rows, error log file |
+| Testing | Planned | Unit and integration |
+| Railway Deployment | Planned | Optional |
